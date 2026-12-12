@@ -6,6 +6,7 @@ use flate2::{Decompress, FlushDecompress, Status};
 use std::collections::BTreeMap;
 
 mod directory;
+pub mod publication;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -15,6 +16,7 @@ pub enum Error {
     InvalidPath,
     DuplicatePath,
     InvalidContainer,
+    InvalidPublication,
     MissingMember,
     LimitExceeded,
     CorruptMember,
