@@ -50,6 +50,7 @@ dependencies = [
  "caseless",
  "crc32fast",
  "flate2",
+ "miniz_oxide",
  "unicode-normalization",
 ]
 

@@ -1,0 +1,173 @@
+//! Token boundaries for bootstrap dictionaries. Skip unknown values as complete
+//! objects so nested keys, strings and comments cannot shadow trailer fields.
+use super::{Error, Result};
+use std::collections::BTreeMap;
+
+pub(super) fn space(c: u8) -> bool {
+    matches!(c, 0 | 9 | 10 | 12 | 13 | 32)
+}
+fn delimiter(c: u8) -> bool {
+    space(c) || b"()<>[]{}/%".contains(&c)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Cursor<'a>(pub &'a [u8]);
+
+impl<'a> Cursor<'a> {
+    pub fn skip(&mut self) {
+        loop {
+            self.0 = self.0.trim_ascii_start();
+            if self.0.starts_with(&[0]) {
+                self.0 = &self.0[1..];
+                continue;
+            }
+            if !self.0.starts_with(b"%") {
+                return;
+            }
+            self.0 = &self.0[self
+                .0
+                .iter()
+                .position(|c| matches!(c, b'\n' | b'\r'))
+                .unwrap_or(self.0.len())..];
+        }
+    }
+    pub fn consume(&mut self, prefix: &[u8]) -> bool {
+        if let Some(rest) = self.0.strip_prefix(prefix) {
+            self.0 = rest;
+            true
+        } else {
+            false
+        }
+    }
+    pub fn token(&mut self) -> Result<&'a [u8]> {
+        self.skip();
+        let start = self.0;
+        let first = *start.first().ok_or(Error::Invalid)?;
+        let n = match first {
+            b'(' => {
+                let mut depth = 1;
+                let mut i = 1;
+                while depth != 0 {
+                    match start.get(i).ok_or(Error::Invalid)? {
+                        b'\\' => i += 1,
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => (),
+                    }
+                    i += 1;
+                }
+                i
+            }
+            b'<' if start.starts_with(b"<<") => 2,
+            b'<' => {
+                start
+                    .iter()
+                    .position(|c| *c == b'>')
+                    .ok_or(Error::Invalid)?
+                    + 1
+            }
+            b'>' if start.starts_with(b">>") => 2,
+            _ if delimiter(first) && first != b'/' => 1,
+            _ => 1 + start[1..].iter().take_while(|&&c| !delimiter(c)).count(),
+        };
+        self.0 = &start[n..];
+        Ok(&start[..n])
+    }
+    pub fn number(&mut self) -> Result<u64> {
+        std::str::from_utf8(self.token()?)
+            .map_err(|_| Error::Invalid)?
+            .parse()
+            .map_err(|_| Error::Invalid)
+    }
+    pub fn expect(&mut self, token: &[u8]) -> Result<()> {
+        if self.token()? == token {
+            Ok(())
+        } else {
+            Err(Error::Invalid)
+        }
+    }
+    fn value(&mut self, depth: u8) -> Result<&'a [u8]> {
+        if depth >= 32 {
+            return Err(Error::Limit);
+        }
+        self.skip();
+        let start = self.0;
+        match self.token()? {
+            open @ (b"<<" | b"[") => {
+                let end: &[u8] = if open == b"<<" { b">>" } else { b"]" };
+                loop {
+                    self.skip();
+                    if self.consume(end) {
+                        break;
+                    }
+                    self.value(depth + 1)?;
+                }
+            }
+            b">>" | b"]" => return Err(Error::Invalid),
+            n if n[0].is_ascii_digit() => {
+                let mut look = *self;
+                if look.number().is_ok() && look.expect(b"R").is_ok() {
+                    *self = look;
+                }
+            }
+            _ => (),
+        }
+        Ok(&start[..start.len() - self.0.len()])
+    }
+    pub fn dict(&mut self) -> Result<Dict<'a>> {
+        self.expect(b"<<")?;
+        let mut dict = BTreeMap::new();
+        loop {
+            let key = self.token()?;
+            if key == b">>" {
+                return Ok(Dict(dict));
+            }
+            if !key.starts_with(b"/") || key.contains(&b'#') {
+                return Err(Error::Invalid);
+            }
+            if dict.len() >= 1024 {
+                return Err(Error::Limit);
+            }
+            if dict.insert(key, self.value(0)?).is_some() {
+                return Err(Error::Invalid);
+            }
+        }
+    }
+}
+
+pub(super) struct Dict<'a>(BTreeMap<&'a [u8], &'a [u8]>);
+impl<'a> Dict<'a> {
+    pub fn get(&self, k: &[u8]) -> Option<&'a [u8]> {
+        self.0.get(k).copied()
+    }
+    pub fn optional(&self, k: &[u8]) -> Result<Option<u64>> {
+        self.get(k)
+            .map(|v| {
+                let mut input = Cursor(v);
+                let n = input.number()?;
+                if !input.0.is_empty() {
+                    return Err(Error::Invalid);
+                }
+                Ok(n)
+            })
+            .transpose()
+    }
+    pub fn number(&self, k: &[u8]) -> Result<u64> {
+        self.optional(k)?.ok_or(Error::Invalid)
+    }
+    pub fn array(&self, k: &[u8], limit: usize) -> Result<Vec<u64>> {
+        let mut input = Cursor(self.get(k).ok_or(Error::Invalid)?);
+        input.expect(b"[")?;
+        let mut out = Vec::new();
+        loop {
+            input.skip();
+            if input.consume(b"]") {
+                return Ok(out);
+            }
+            if out.len() >= limit {
+                return Err(Error::Limit);
+            }
+            out.push(input.number()?);
+        }
+    }
+}
