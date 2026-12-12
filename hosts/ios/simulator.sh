@@ -28,7 +28,9 @@ fi
 if [[ ${1:-all} == build ]]; then exit 0; fi
 results=$(mktemp -d "$PWD/target/ios-results.XXXXXX")
 echo "Test evidence: $results"
-xcodebuild test -scheme HebiHost -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+(cd Harness && xcodegen generate)
+xcodebuild test -project Harness/HebiHarness.xcodeproj -scheme HebiHarness \
+    -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
     -parallel-testing-enabled NO \
     -derivedDataPath "$PWD/target/DerivedData" \
     -resultBundlePath "$results/ChapterTests.xcresult" \

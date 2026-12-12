@@ -42,13 +42,13 @@ Windows 和 Linux 上的 ABI 探针不覆盖 UIKit 和 WebKit。[iOS Simulator �
 
 仅使用公开离线示例，未接入受保护的 EPUB 或处理后台许可到期。
 
-在装有 Xcode 和 iOS 16 以上模拟器的 Mac 上进入 `hosts/ios`。用 `xcrun simctl list devices available` 选择已安装的模拟器，替换下方 UDID。Apple Silicon 使用 `aarch64-apple-ios-sim`，Intel 使用 `x86_64-apple-ios`。
+在装有 Xcode、XcodeGen（`brew install xcodegen`）和 iOS 16 以上模拟器的 Mac 上进入 `hosts/ios`。用 `xcrun simctl list devices available` 选择已安装的模拟器，替换下方 UDID。Apple Silicon 使用 `aarch64-apple-ios-sim`，Intel 使用 `x86_64-apple-ios`。
 
 ```sh
 rustup target add aarch64-apple-ios-sim
 SIMULATOR_ID='<UDID>' bash simulator.sh
 ```
 
-脚本从 Mac 动态库生成 Swift 代码、C 头文件和模块映射，再为模拟器构建同一锁文件的 Rust 静态库并运行 XCTest。生成物由 Git 忽略。
+脚本从 Mac 动态库生成 Swift 代码、C 头文件和模块映射，再为模拟器构建同一锁文件的 Rust 静态库。XcodeGen 根据 `Harness/project.yml` 生成最小 UIKit 应用，XCTest 在应用进程中加载本地 HebiHost 包，章节视图挂在实际窗口中。生成物由 Git 忽略。
 
 `ChapterView` 用主线程管理非持久 WKWebView，正文脚本默认关闭。协议处理器只在工作队列获取资源，任务停止后不再调用 WebKit。几何查询在独立的客户端脚本环境内创建 DOM Range，返回 CSS 视口像素。重排后应重新查询。CPU 帧经后台队列生成、主线程同步提交，并在回调结束时显式归还租借，视图销毁后丢弃迟到结果。调用方在卸载视图时必须调用 `close()`。生成的 Swift 包装对象在析构时释放 Rust 句柄。

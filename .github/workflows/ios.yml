@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   chapter-tests:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     defaults:
       run:
@@ -35,8 +35,10 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a") as env:
               print(f"SIMULATOR_ID={udid}", file=env)
           PY
-      - name: Start iPhone while building the host
+      - name: Start iPhone while preparing the toolchain
         run: xcrun simctl boot "$SIMULATOR_ID"
+      - name: Install XcodeGen for the UIKit test host
+        run: brew install xcodegen
       - name: Install Rust simulator target
         run: |
           rustc -Vv

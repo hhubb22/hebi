@@ -1,0 +1,33 @@
+name: HebiHarness
+options:
+  bundleIdPrefix: org.hebi
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: "5.0"
+packages:
+  HebiHost:
+    path: ..
+targets:
+  HebiHarness:
+    type: application
+    platform: iOS
+    sources: [AppDelegate.swift]
+    settings:
+      base:
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    scheme:
+      testTargets: [HebiHostTests]
+  HebiHostTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [../Tests/HebiHostTests]
+    dependencies:
+      - target: HebiHarness
+      - package: HebiHost
+    settings:
+      base:
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/HebiHarness.app/HebiHarness"
+        BUNDLE_LOADER: "$(TEST_HOST)"

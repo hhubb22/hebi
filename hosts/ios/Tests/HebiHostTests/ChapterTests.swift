@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 import WebKit
 @testable import HebiHost
 
@@ -35,6 +36,8 @@ final class ChapterTests: XCTestCase {
     func testSchemeAndAnchor() async throws {
         let chapter = ChapterView(frame: CGRect(x: 0, y: 0, width: 220, height: 400))
         defer { chapter.close() }
+        let window = try XCTUnwrap(UIApplication.shared.delegate?.window ?? nil)
+        window.addSubview(chapter.webView)
         let listener = Loaded()
         chapter.webView.navigationDelegate = listener
         chapter.load()

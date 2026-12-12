@@ -1,4 +1,5 @@
 /target/
+/Harness/HebiHarness.xcodeproj/
 /.build/
 /.swiftpm/
 /Sources/HebiHost/hebi_ios.swift
