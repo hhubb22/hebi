@@ -1,0 +1,69 @@
+name: iOS Simulator
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  chapter-tests:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: hosts/ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select an available iPhone
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available --json > "$RUNNER_TEMP/devices.json"
+          python3 - "$RUNNER_TEMP/devices.json" <<'PY'
+          import json, os, sys
+          devices = json.load(open(sys.argv[1]))["devices"]
+          phones = [
+              (tuple(map(int, runtime.split(".iOS-")[1].split("-"))), d["name"], d["udid"])
+              for runtime, group in devices.items() if ".iOS-" in runtime
+              for d in group if d["name"].startswith("iPhone")
+          ]
+          version, name, udid = max(phones)
+          print(name, version, udid)
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print(f"SIMULATOR_ID={udid}", file=env)
+          PY
+      - name: Install Rust simulator target and boot iPhone
+        run: |
+          xcrun simctl boot "$SIMULATOR_ID"
+          rustc -Vv
+          rustup target add aarch64-apple-ios-sim
+          xcrun simctl bootstatus "$SIMULATOR_ID"
+      - name: Build UniFFI bindings and run ChapterTests
+        run: bash simulator.sh
+      - name: Verify all three acceptance tests passed
+        run: |
+          xcrun xcresulttool get test-results tests --path target/ios-results.*/ChapterTests.xcresult > target/tests.json
+          python3 - <<'PY'
+          import json
+          def cases(node):
+              if node.get("nodeType") == "Test Case":
+                  yield node
+              for child in node.get("children", []):
+                  yield from cases(child)
+          passed = {case["name"].split("(")[0] for root in json.load(open("target/tests.json"))["testNodes"]
+                    for case in cases(root) if case["result"] == "Passed"}
+          required = {"testSchemeAndAnchor", "testCloseWhileWorking", "testExplicitRelease"}
+          if required - passed:
+              raise SystemExit(f"Missing or unsuccessful tests: {required - passed}")
+          print(sorted(passed))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-chapter-tests
+          path: |
+            hosts/ios/target/ios-results.*
+            hosts/ios/target/tests.json
+          retention-days: 14
