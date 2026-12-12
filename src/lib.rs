@@ -3,6 +3,7 @@
 pub mod access;
 pub mod epub;
 pub mod locator;
+pub mod navigation;
 pub mod pdf;
 pub mod raster;
 pub mod session;
