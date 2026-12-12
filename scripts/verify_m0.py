@@ -1,4 +1,4 @@
-"""Rebuild seven offline EPUB fixtures and include every external Rust test."""
+"""Report the seven + seven baseline, then run every external Rust test."""
 
 import hashlib
 import os
@@ -19,6 +19,15 @@ CASES = (
     "css-epub-writing-mode",
     "lay-fxl-page-spread-right",
     "pkg-spine-progression_rtl",
+)
+CHAPTER_CONTROLS = (
+    "ocf-font_obfuscation",
+    "ocf-font_obfuscation_bis",
+    "pkg-spine-duplicate-item-ui",
+    "pub-foreign_image",
+    "scr-support-fallback",
+    "pub-foreign_json-spine",
+    "pub-foreign_bad-fallback",
 )
 
 
@@ -46,6 +55,8 @@ def main():
             package(EPUB / book.stem, book)
         for path in books + pdfs:
             print(hashlib.sha256(path.read_bytes()).hexdigest(), path.name, flush=True)
+        for name in CHAPTER_CONTROLS:
+            package(EPUB / name, Path(tmp) / f"{name}.epub")
         env = dict(os.environ, HEBI_EPUB_EXAMPLES=tmp, HEBI_PDF_EXAMPLES=str(PDF))
         subprocess.run(
             ["cargo", "test", "--locked", "--", "--include-ignored"],

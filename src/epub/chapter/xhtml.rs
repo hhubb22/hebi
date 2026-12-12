@@ -1,0 +1,280 @@
+use super::*;
+use crate::epub::publication::{HTML, child, read_xml, target, xml};
+use roxmltree::Node;
+use std::fmt::Write;
+
+fn viewport(head: Node<'_, '_>) -> Option<(u32, u32)> {
+    let meta = head.children().find(|n| {
+        n.has_tag_name((HTML, "meta"))
+            && n.attribute("name")
+                .is_some_and(|s| s.eq_ignore_ascii_case("viewport"))
+    })?;
+    let (mut width, mut height) = (None, None);
+    for field in meta.attribute("content")?.split([',', ';']) {
+        let Some((key, value)) = field.split_once('=') else {
+            continue;
+        };
+        let dimension = value.trim().parse::<u32>().ok().filter(|n| *n > 0);
+        match key.trim().to_ascii_lowercase().as_str() {
+            "width" if width.is_none() => width = dimension,
+            "height" if height.is_none() => height = dimension,
+            _ => (),
+        }
+    }
+    width.zip(height)
+}
+
+fn escape(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\r' => out.push_str("&#13;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+fn attribute(out: &mut String, name: &str, value: &str) {
+    write!(out, " {name}=\"").unwrap();
+    escape(out, value);
+    out.push('"');
+}
+
+// Regenerate markup from a positive list. Neither foreign namespaces nor
+// unknown attributes (including xml:base, events and URL lists) pass through.
+fn body_tag(name: &str) -> Option<&str> {
+    match name {
+        "article" | "aside" | "section" | "main" | "nav" | "header" | "footer" | "figure"
+        | "figcaption" | "address" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "div" | "p"
+        | "pre" | "blockquote" | "hr" | "br" | "wbr" | "span" | "a" | "abbr" | "b" | "bdi"
+        | "bdo" | "cite" | "code" | "del" | "dfn" | "em" | "i" | "ins" | "kbd" | "mark" | "q"
+        | "ruby" | "rb" | "rp" | "rt" | "rtc" | "s" | "samp" | "small" | "strong" | "sub"
+        | "sup" | "time" | "u" | "var" | "ol" | "ul" | "li" | "dl" | "dt" | "dd" | "table"
+        | "caption" | "thead" | "tbody" | "tfoot" | "tr" | "th" | "td" | "img" => Some(name),
+        "noscript" | "object" | "canvas" | "picture" | "audio" | "video" => Some("div"),
+        _ => None,
+    }
+}
+
+impl Build<'_> {
+    pub(super) fn xhtml(&mut self, occurrence: OccurrenceId, item: &Resource) -> Result<Chapter> {
+        if item.media_type != "application/xhtml+xml" {
+            return Err(Error::Unavailable(Missing::MediaType(
+                item.media_type.clone(),
+            )));
+        }
+        let scripted = item.properties.iter().any(|p| p == "scripted");
+        if scripted && item.fallback.is_some() {
+            return Err(Error::Unavailable(Missing::Scripting));
+        }
+        let book = self.publication.book;
+        self.charge(book.members[&item.path].size)?;
+        let bytes = read_xml(book, &item.path, self.cancel)?;
+        let doc = xml(&bytes)?;
+        let root = doc.root_element();
+        if !root.has_tag_name((HTML, "html")) {
+            return Err(EpubError::InvalidPublication.into());
+        }
+        let head = child(root, HTML, "head")?;
+        let body = child(root, HTML, "body")?;
+        if item.fallback.is_some() && root.descendants().any(|n| n.has_tag_name((HTML, "script"))) {
+            return Err(Error::Unavailable(Missing::Scripting));
+        }
+        if scripted
+            && !body
+                .descendants()
+                .any(|n| n.has_tag_name((HTML, "noscript")))
+        {
+            return Err(Error::Unavailable(Missing::Scripting));
+        }
+        // Choose any author fallback before binding a single subresource.
+        for node in body.descendants().filter(Node::is_element) {
+            let mime = match node.tag_name().namespace() {
+                Some("http://www.w3.org/2000/svg") => "image/svg+xml",
+                Some("http://www.w3.org/1998/Math/MathML") => "application/mathml+xml",
+                _ => continue,
+            };
+            return Err(Error::Unavailable(Missing::MediaType(mime.to_owned())));
+        }
+        let entry = &self.publication.spine()[occurrence.0];
+        let viewport = viewport(head);
+        if entry.layout == Layout::PrePaginated && viewport.is_none() {
+            return Err(Error::Unavailable(Missing::Viewport));
+        }
+        let mut chapter = Chapter {
+            occurrence,
+            path: item.path.clone(),
+            progression: self.publication.progression(),
+            layout: entry.layout,
+            spread: entry.spread,
+            slot: entry.slot,
+            viewport,
+            xhtml: String::new(),
+            texts: Vec::new(),
+            fragments: BTreeMap::new(),
+            links: Vec::new(),
+            assets: BTreeMap::new(),
+            missing: BTreeMap::new(),
+        };
+        self.emit(root, "html", &mut chapter, &mut Vec::new())?;
+        chapter.assets = std::mem::take(&mut self.assets);
+        chapter.missing = std::mem::take(&mut self.missing);
+        Ok(chapter)
+    }
+
+    fn emit(
+        &mut self,
+        node: Node<'_, '_>,
+        tag: &str,
+        chapter: &mut Chapter,
+        path: &mut Vec<u32>,
+    ) -> Result<()> {
+        self.cancel.check().map_err(EpubError::from)?;
+        let out = &mut chapter.xhtml;
+        write!(out, "<{tag}").unwrap();
+        if tag == "html" {
+            attribute(out, "xmlns", HTML);
+        }
+        for attr in node.attributes() {
+            let value = attr.value();
+            match (attr.namespace(), attr.name()) {
+                (None, "id") => {
+                    self.charge((path.len() * 4) as u64)?;
+                    if chapter
+                        .fragments
+                        .insert(value.to_owned(), path.clone())
+                        .is_some()
+                    {
+                        return Err(EpubError::InvalidPublication.into());
+                    }
+                    attribute(out, "id", value);
+                }
+                (
+                    None,
+                    name @ ("class" | "dir" | "lang" | "title" | "alt" | "height" | "width"
+                    | "colspan" | "rowspan" | "start"),
+                ) => attribute(out, name, value),
+                (Some("http://www.w3.org/XML/1998/namespace"), "lang") => {
+                    attribute(out, "xml:lang", value)
+                }
+                (None, "style") => attribute(
+                    out,
+                    "style",
+                    &self.declarations(&chapter.path, value, false)?,
+                ),
+                (None, "src") if tag == "img" => {
+                    if let Some(url) = self.asset(&chapter.path, value, Kind::Image)? {
+                        attribute(out, "src", &url);
+                    }
+                }
+                (None, "href") if tag == "a" => {
+                    self.charge(chapter.path.len() as u64)?;
+                    let Ok((member, fragment)) = target(&chapter.path, value) else {
+                        continue;
+                    };
+                    let occurrence = if value.starts_with('#') {
+                        chapter.occurrence
+                    } else if let Some(&id) = self.first.get(member.as_str()) {
+                        id
+                    } else {
+                        continue;
+                    };
+                    attribute(out, "data-hebi-link", &chapter.links.len().to_string());
+                    chapter.links.push(Link {
+                        occurrence,
+                        fragment,
+                    });
+                }
+                _ => (),
+            }
+        }
+        if matches!(tag, "img" | "br" | "hr" | "wbr") {
+            out.push_str("/>");
+            return Ok(());
+        }
+        out.push('>');
+        for (index, child) in node.children().enumerate() {
+            path.push(index as u32);
+            if child.is_text() {
+                let text = child.text().unwrap_or_default();
+                escape(&mut chapter.xhtml, text);
+                if tag != "html" && tag != "head" {
+                    self.charge((path.len() * 4) as u64)?;
+                    chapter.texts.push(SourceText {
+                        path: path.clone(),
+                        text: text.to_owned(),
+                    });
+                }
+            } else if child.tag_name().namespace() == Some(HTML) {
+                let name = child.tag_name().name();
+                match (tag, name) {
+                    ("html", "head" | "body") => self.emit(child, name, chapter, path)?,
+                    ("head", _) => self.head_item(child, chapter)?,
+                    ("html", _) => chapter.xhtml.push_str("<!---->"),
+                    _ => match body_tag(name) {
+                        Some(tag) => self.emit(child, tag, chapter, path)?,
+                        None => chapter.xhtml.push_str("<!---->"),
+                    },
+                }
+            } else {
+                // Keep XML child indices stable, including adjacent text runs.
+                chapter.xhtml.push_str("<!---->");
+            }
+            path.pop();
+        }
+        write!(chapter.xhtml, "</{tag}>").unwrap();
+        Ok(())
+    }
+
+    fn head_item(&mut self, node: Node<'_, '_>, chapter: &mut Chapter) -> Result<()> {
+        let out = &mut chapter.xhtml;
+        match node.tag_name().name() {
+            "title" | "style" => {
+                let tag = node.tag_name().name();
+                let mut text = node
+                    .children()
+                    .filter(Node::is_text)
+                    .filter_map(|n| n.text())
+                    .collect::<String>();
+                if tag == "style" {
+                    text = self.sheet(&chapter.path, &text)?;
+                }
+                write!(out, "<{tag}>").unwrap();
+                escape(out, &text);
+                write!(out, "</{tag}>").unwrap();
+            }
+            "link"
+                if node
+                    .attribute("rel")
+                    .is_some_and(|rel| rel.eq_ignore_ascii_case("stylesheet")) =>
+            {
+                let href = node.attribute("href").unwrap_or_default();
+                if let Some(url) = self.asset(&chapter.path, href, Kind::Stylesheet)? {
+                    write!(out, "<link rel=\"stylesheet\" href=\"{url}\"/>").unwrap();
+                } else {
+                    out.push_str("<!---->");
+                }
+            }
+            "meta"
+                if node
+                    .attribute("name")
+                    .is_some_and(|s| s.eq_ignore_ascii_case("viewport")) =>
+            {
+                if let Some((w, h)) = chapter.viewport {
+                    write!(
+                        out,
+                        "<meta name=\"viewport\" content=\"width={w}, height={h}\"/>"
+                    )
+                    .unwrap();
+                } else {
+                    out.push_str("<!---->");
+                }
+            }
+            _ => out.push_str("<!---->"),
+        }
+        Ok(())
+    }
+}

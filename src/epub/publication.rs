@@ -6,9 +6,11 @@ use Error::InvalidPublication as Invalid;
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::BTreeMap;
 
+mod obfuscation;
+
 const OCF: &str = "urn:oasis:names:tc:opendocument:xmlns:container";
 const OPF: &str = "http://www.idpf.org/2007/opf";
-const HTML: &str = "http://www.w3.org/1999/xhtml";
+pub(super) const HTML: &str = "http://www.w3.org/1999/xhtml";
 const OPS: &str = "http://www.idpf.org/2007/ops";
 const XML_LIMIT: u64 = 4 << 20;
 
@@ -19,12 +21,35 @@ pub enum Progression {
     Rtl,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    Reflowable,
+    PrePaginated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spread {
+    Auto,
+    None,
+    Both,
+    Landscape,
+    Portrait,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    Left,
+    Right,
+    Center,
+}
+
 #[derive(Debug)]
 pub struct Resource {
     pub id: String,
     pub path: String,
     pub media_type: String,
     pub properties: Vec<String>,
+    pub fallback: Option<String>,
 }
 
 /// Zero-based position scoped to this package, including non-linear items.
@@ -37,6 +62,9 @@ pub struct Occurrence {
     pub idref: String,
     pub linear: bool,
     pub properties: Vec<String>,
+    pub layout: Layout,
+    pub spread: Spread,
+    pub slot: Option<Slot>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,29 +75,40 @@ pub struct TocLink {
     pub fragment: Option<String>,
 }
 
-struct Package {
+pub(super) struct Package {
     manifest: BTreeMap<String, Resource>,
     spine: Vec<Occurrence>,
     progression: Progression,
     nav: String,
+    pub(super) fonts: Option<obfuscation::Fonts>,
 }
 
 /// Borrow the original container so lazy navigation cannot mix snapshots.
 pub struct Publication<'book, 'source> {
-    book: &'book Container<'source>,
+    pub(super) book: &'book Container<'source>,
     rootfile: String,
-    package: Package,
+    pub(super) package: Package,
 }
 
 impl<'book, 'source> Publication<'book, 'source> {
     pub fn open(book: &'book Container<'source>, cancel: &Cancellation) -> Result<Self> {
         let rootfile = rootfile(&read_xml(book, "META-INF/container.xml", cancel)?)?;
-        let package = Package::parse(&rootfile, &read_xml(book, &rootfile, cancel)?)?;
-        for resource in package.manifest.values() {
-            cancel.check()?;
-            if !book.members.contains_key(&resource.path) {
-                return Err(Error::MissingMember);
-            }
+        let encryption = "META-INF/encryption.xml";
+        let declarations = book
+            .members
+            .contains_key(encryption)
+            .then(|| read_xml(book, encryption, cancel))
+            .transpose()?;
+        let package = Package::parse(
+            &rootfile,
+            &read_xml(book, &rootfile, cancel)?,
+            declarations.as_deref(),
+        )?;
+        cancel.check()?;
+        // A missing content member is local to its occurrence. The author may
+        // provide a fallback, and the TOC must remain usable either way.
+        if !book.members.contains_key(&package.nav) {
+            return Err(Error::MissingMember);
         }
         Ok(Self {
             book,
@@ -108,7 +147,7 @@ impl<'book, 'source> Publication<'book, 'source> {
     }
 }
 
-fn read_xml(book: &Container<'_>, path: &str, cancel: &Cancellation) -> Result<Vec<u8>> {
+pub(super) fn read_xml(book: &Container<'_>, path: &str, cancel: &Cancellation) -> Result<Vec<u8>> {
     cancel.check()?;
     if book.members.get(path).ok_or(Error::MissingMember)?.size > XML_LIMIT {
         return Err(Error::LimitExceeded);
@@ -116,7 +155,7 @@ fn read_xml(book: &Container<'_>, path: &str, cancel: &Cancellation) -> Result<V
     book.read(path, cancel)
 }
 
-fn xml(bytes: &[u8]) -> Result<Document<'_>> {
+pub(super) fn xml(bytes: &[u8]) -> Result<Document<'_>> {
     let text = std::str::from_utf8(bytes).map_err(|_| Error::Unsupported)?;
     let doc = Document::parse_with_options(
         text,
@@ -145,7 +184,7 @@ fn attr<'a>(node: Node<'a, '_>, name: &str) -> Result<&'a str> {
         .ok_or(Invalid)
 }
 
-fn child<'a, 'i>(parent: Node<'a, 'i>, ns: &str, tag: &str) -> Result<Node<'a, 'i>> {
+pub(super) fn child<'a, 'i>(parent: Node<'a, 'i>, ns: &str, tag: &str) -> Result<Node<'a, 'i>> {
     let mut children = parent.children().filter(|n| n.has_tag_name((ns, tag)));
     let first = children.next().ok_or(Invalid)?;
     if children.next().is_some() {
@@ -184,11 +223,26 @@ fn rootfile(bytes: &[u8]) -> Result<String> {
 }
 
 impl Package {
-    fn parse(base: &str, bytes: &[u8]) -> Result<Self> {
+    fn parse(base: &str, bytes: &[u8], encryption: Option<&[u8]>) -> Result<Self> {
         let doc = xml(bytes)?;
         let root = doc.root_element();
         if !root.has_tag_name((OPF, "package")) || attr(root, "version")? != "3.0" {
             return Err(Invalid);
+        }
+        let mut default_layout = Layout::Reflowable;
+        let mut default_spread = Spread::Auto;
+        for meta in root
+            .children()
+            .filter(|n| n.has_tag_name((OPF, "metadata")))
+            .flat_map(|n| n.children())
+            .filter(|n| n.has_tag_name((OPF, "meta")) && !n.has_attribute("refines"))
+        {
+            let value = meta.text().unwrap_or_default().trim();
+            match meta.attribute("property") {
+                Some("rendition:layout") => default_layout = layout(value)?,
+                Some("rendition:spread") => default_spread = spread(value)?,
+                _ => (),
+            }
         }
         let mut manifest = BTreeMap::new();
         let mut nav = None;
@@ -220,6 +274,7 @@ impl Package {
                             path,
                             media_type,
                             properties,
+                            fallback: item.attribute("fallback").map(str::to_owned),
                         },
                     )
                     .is_some()
@@ -248,22 +303,58 @@ impl Package {
                 Some("no") => false,
                 _ => return Err(Invalid),
             };
+            let properties = properties(item);
+            let (mut item_layout, mut item_spread, mut slot) =
+                (default_layout, default_spread, None);
+            for prop in &properties {
+                if let Some(value) = prop.strip_prefix("rendition:layout-") {
+                    item_layout = layout(value)?;
+                } else if let Some(value) = prop.strip_prefix("rendition:spread-") {
+                    item_spread = spread(value)?;
+                } else {
+                    match prop.strip_prefix("rendition:").unwrap_or(prop) {
+                        "page-spread-left" => slot = Some(Slot::Left),
+                        "page-spread-right" => slot = Some(Slot::Right),
+                        "page-spread-center" => slot = Some(Slot::Center),
+                        _ => (),
+                    }
+                }
+            }
             spine.push(Occurrence {
                 id: OccurrenceId(spine.len()),
                 idref,
                 linear,
-                properties: properties(item),
+                properties,
+                layout: item_layout,
+                spread: item_spread,
+                slot,
             });
         }
         if !spine.iter().any(|o| o.linear) {
             return Err(Invalid);
         }
+        let fonts = encryption
+            .map(|data| obfuscation::Fonts::parse(root, &manifest, data))
+            .transpose()?;
         Ok(Self {
             manifest,
             spine,
             progression,
             nav: nav.ok_or(Invalid)?,
+            fonts,
         })
+    }
+
+    pub(super) fn first_occurrences(&self) -> BTreeMap<&str, OccurrenceId> {
+        let mut first = BTreeMap::new();
+        // Ordinary links land on the first linear occurrence. Non-linear
+        // entries remain addressable when they have no linear counterpart.
+        for item in self.spine.iter().filter(|o| o.linear).chain(&self.spine) {
+            first
+                .entry(self.manifest[&item.idref].path.as_str())
+                .or_insert(item.id);
+        }
+        first
     }
 
     fn toc(&self, bytes: &[u8]) -> Result<Vec<TocLink>> {
@@ -281,14 +372,7 @@ impl Package {
         if nav.next().is_some() {
             return Err(Invalid);
         }
-        let mut first = BTreeMap::new();
-        // Ordinary links land on the first linear occurrence. Non-linear
-        // entries remain addressable when they have no linear counterpart.
-        for item in self.spine.iter().filter(|o| o.linear).chain(&self.spine) {
-            first
-                .entry(self.manifest[&item.idref].path.as_str())
-                .or_insert(item.id);
-        }
+        let first = self.first_occurrences();
         let mut links = Vec::new();
         let mut remaining = XML_LIMIT as usize;
         for a in list.descendants().filter(|n| n.has_tag_name((HTML, "a"))) {
@@ -299,15 +383,7 @@ impl Package {
             remaining = remaining
                 .checked_sub(self.nav.len())
                 .ok_or(Error::LimitExceeded)?;
-            let (target, fragment) = match href.split_once('#') {
-                Some((path, fragment)) => (path, Some(decode(fragment)?)),
-                None => (href, None),
-            };
-            let path = if target.is_empty() {
-                self.nav.clone()
-            } else {
-                resolve(&self.nav, target)?
-            };
+            let (path, fragment) = target(&self.nav, href)?;
             let occurrence = *first.get(path.as_str()).ok_or(Invalid)?;
             let depth = a
                 .ancestors()
@@ -335,8 +411,40 @@ impl Package {
     }
 }
 
+fn layout(value: &str) -> Result<Layout> {
+    match value {
+        "pre-paginated" => Ok(Layout::PrePaginated),
+        "reflowable" => Ok(Layout::Reflowable),
+        _ => Err(Invalid),
+    }
+}
+
+fn spread(value: &str) -> Result<Spread> {
+    match value {
+        "auto" => Ok(Spread::Auto),
+        "none" => Ok(Spread::None),
+        "both" => Ok(Spread::Both),
+        "landscape" => Ok(Spread::Landscape),
+        "portrait" => Ok(Spread::Portrait),
+        _ => Err(Invalid),
+    }
+}
+
+pub(super) fn target(base: &str, href: &str) -> Result<(String, Option<String>)> {
+    let (path, fragment) = match href.split_once('#') {
+        Some((path, fragment)) => (path, Some(decode(fragment)?)),
+        None => (href, None),
+    };
+    let path = if path.is_empty() {
+        base.to_owned()
+    } else {
+        resolve(base, path)?
+    };
+    Ok((path, fragment))
+}
+
 // Resolve local URLs once. Encoded separators must never create path segments.
-fn resolve(base: &str, href: &str) -> Result<String> {
+pub(super) fn resolve(base: &str, href: &str) -> Result<String> {
     if href.contains(['?', '#', ':']) {
         return Err(Error::Unsupported);
     }
@@ -408,7 +516,7 @@ mod tests {
 
     #[test]
     fn rtl_does_not_reverse_logical_order_or_merge_occurrences() {
-        let pkg = Package::parse("EPUB/opf/book.opf", PACKAGE.as_bytes()).unwrap();
+        let pkg = Package::parse("EPUB/opf/book.opf", PACKAGE.as_bytes(), None).unwrap();
         assert_eq!(pkg.progression, Progression::Rtl);
         assert_eq!(pkg.manifest["x"].path, "EPUB/text/a b.xhtml");
         let linear: Vec<_> = pkg
@@ -457,7 +565,7 @@ mod tests {
         ] {
             let text = PACKAGE.replace(from, to);
             assert!(matches!(
-                Package::parse("EPUB/opf/p.opf", text.as_bytes()),
+                Package::parse("EPUB/opf/p.opf", text.as_bytes(), None),
                 Err(Error::InvalidPublication)
             ));
         }

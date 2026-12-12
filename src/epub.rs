@@ -5,7 +5,10 @@ use crate::source::{ByteSource, Cancellation, ReadError, checked_range};
 use flate2::{Decompress, FlushDecompress, Status};
 use std::collections::BTreeMap;
 
+pub mod cfi;
+pub mod chapter;
 mod directory;
+pub mod lines;
 pub mod publication;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -13,6 +16,7 @@ pub enum Error {
     Source(ReadError),
     InvalidZip,
     Unsupported,
+    UnsupportedEncryption,
     InvalidPath,
     DuplicatePath,
     InvalidContainer,

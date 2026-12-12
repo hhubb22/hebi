@@ -1,0 +1,390 @@
+//! One static chapter per view. Decode on the executor; recheck access on
+//! the host's serial commit queue, including for every resource request.
+
+use super::{
+    Cancellation, Error as EpubError,
+    publication::{
+        Layout, OccurrenceId, Progression, Publication, Resource, Slot, Spread, resolve,
+    },
+};
+use crate::{
+    access::{AccessError, AccessLease, Operation},
+    session::{InstanceId, Session, State},
+};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+mod css;
+mod xhtml;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Missing {
+    Member,
+    ManifestItem,
+    MediaType(String),
+    Encoding,
+    ObfuscatedFont,
+    Scripting,
+    Viewport,
+    FallbackCycle,
+    FallbackDepth,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Epub(EpubError),
+    Access(AccessError),
+    StaleMount,
+    Unavailable(Missing),
+}
+
+impl From<EpubError> for Error {
+    fn from(value: EpubError) -> Self {
+        Self::Epub(value)
+    }
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+/// Supply the current tick at the point of delivery, not at dispatch.
+#[derive(Clone, Copy)]
+pub enum Access<'a> {
+    Public(&'a Session),
+    Licensed {
+        session: &'a Session,
+        lease: &'a AccessLease,
+        now: u64,
+    },
+}
+
+impl Access<'_> {
+    fn scope(self) -> Result<(InstanceId, u64)> {
+        let session = match self {
+            // A public open has never been unlocked by a provider.
+            Self::Public(s) if s.generation() == 0 => s,
+            Self::Public(_) => return Err(Error::Access(AccessError::Denied)),
+            Self::Licensed {
+                session,
+                lease,
+                now,
+            } => {
+                lease
+                    .check(session, now, Operation::Read)
+                    .map_err(Error::Access)?;
+                session
+            }
+        };
+        if session.state() != State::Ready {
+            return Err(Error::Access(AccessError::Locked));
+        }
+        Ok((session.instance().unwrap(), session.generation()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MountId(u64);
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Link {
+    pub occurrence: OccurrenceId,
+    pub fragment: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SourceText {
+    /// Child indices from the original html element, including whitespace,
+    /// comments and nodes omitted from the static representation.
+    pub path: Vec<u32>,
+    pub text: String,
+}
+
+pub struct Asset {
+    pub path: String,
+    pub media_type: String,
+    /// Sanitized UTF-8 for CSS, otherwise image or restored font bytes.
+    pub bytes: Vec<u8>,
+}
+
+pub struct Chapter {
+    pub occurrence: OccurrenceId,
+    /// Resolved XHTML member, which can differ from the spine's primary item.
+    pub path: String,
+    pub progression: Progression,
+    pub layout: Layout,
+    pub spread: Spread,
+    pub slot: Option<Slot>,
+    pub viewport: Option<(u32, u32)>,
+    /// Parse as application/xhtml+xml, not as an HTML fragment.
+    pub xhtml: String,
+    pub texts: Vec<SourceText>,
+    pub fragments: BTreeMap<String, Vec<u32>>,
+    /// Indexed by data-hebi-link. No content-controlled navigation URLs.
+    pub links: Vec<Link>,
+    /// Keys are opaque, mount-local URLs, never package names.
+    pub assets: BTreeMap<String, Asset>,
+    /// Non-fatal failures keyed by the original requested member name.
+    pub missing: BTreeMap<String, Missing>,
+}
+
+pub struct StaticView<'a> {
+    publication: &'a Publication<'a, 'a>,
+    scope: (InstanceId, u64),
+    mounted: Option<(MountId, Chapter)>,
+}
+
+impl Publication<'_, '_> {
+    /// The host must bind the same pinned source to this session and book.
+    pub fn static_view(&self, access: Access<'_>) -> Result<StaticView<'_>> {
+        Ok(StaticView {
+            publication: self,
+            scope: access.scope()?,
+            mounted: None,
+        })
+    }
+
+    pub(crate) fn prepare_chapter(
+        &self,
+        occurrence: OccurrenceId,
+        cancel: &Cancellation,
+    ) -> Result<(MountId, Chapter)> {
+        cancel.check().map_err(EpubError::from)?;
+        let resource = self
+            .resource(occurrence)
+            .ok_or(EpubError::InvalidPublication)?;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = MountId(
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |i| i.checked_add(1))
+                .map_err(|_| EpubError::LimitExceeded)?,
+        );
+        let mut build = Build {
+            publication: self,
+            cancel,
+            id,
+            by_path: self
+                .manifest()
+                .values()
+                .map(|r| (r.path.as_str(), r))
+                .collect(),
+            first: self.package.first_occurrences(),
+            urls: BTreeMap::new(),
+            assets: BTreeMap::new(),
+            missing: BTreeMap::new(),
+            remaining: 16 << 20,
+        };
+        let chapter = build.fallback(resource, |b, r| b.xhtml(occurrence, r))?;
+        cancel.check().map_err(EpubError::from)?;
+        Ok((id, chapter))
+    }
+}
+
+impl StaticView<'_> {
+    fn check(&self, access: Access<'_>) -> Result<()> {
+        if access.scope()? != self.scope {
+            return Err(Error::Access(AccessError::Stale));
+        }
+        Ok(())
+    }
+
+    /// Leaving the previous occurrence invalidates even URLs for shared assets.
+    pub fn mount(
+        &mut self,
+        access: Access<'_>,
+        occurrence: OccurrenceId,
+        cancel: &Cancellation,
+    ) -> Result<MountId> {
+        self.check(access)?;
+        self.unmount();
+        let (id, chapter) = self.publication.prepare_chapter(occurrence, cancel)?;
+        self.mounted = Some((id, chapter));
+        Ok(id)
+    }
+
+    pub fn unmount(&mut self) {
+        self.mounted = None;
+    }
+
+    pub fn chapter<'a>(&'a self, access: Access<'a>, id: MountId) -> Result<&'a Chapter> {
+        self.check(access)?;
+        self.mounted
+            .as_ref()
+            .filter(|(current, _)| id == *current)
+            .map(|(_, chapter)| chapter)
+            .ok_or(Error::StaleMount)
+    }
+
+    pub fn resource<'a>(&'a self, access: Access<'a>, id: MountId, url: &str) -> Result<&'a Asset> {
+        self.chapter(access, id)?
+            .assets
+            .get(url)
+            .ok_or(Error::StaleMount)
+    }
+}
+
+struct Build<'a> {
+    publication: &'a Publication<'a, 'a>,
+    cancel: &'a Cancellation,
+    id: MountId,
+    by_path: BTreeMap<&'a str, &'a Resource>,
+    first: BTreeMap<&'a str, OccurrenceId>,
+    urls: BTreeMap<&'a str, String>,
+    assets: BTreeMap<String, Asset>,
+    missing: BTreeMap<String, Missing>,
+    remaining: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Stylesheet,
+    Image,
+    Font,
+}
+
+impl Kind {
+    fn supports(self, mime: &str) -> bool {
+        match self {
+            Self::Stylesheet => mime == "text/css",
+            Self::Image => matches!(
+                mime,
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+            ),
+            Self::Font => matches!(
+                mime,
+                "font/ttf"
+                    | "font/otf"
+                    | "font/woff"
+                    | "font/woff2"
+                    | "application/vnd.ms-opentype"
+                    | "application/font-sfnt"
+                    | "application/font-woff"
+            ),
+        }
+    }
+}
+
+// Reject mislabeled documents before exposing any binary payload. A host
+// still needs a bounded decoder and must not sniff or navigate these bytes.
+fn binary_signature(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        "font/woff" | "application/font-woff" => bytes.starts_with(b"wOFF"),
+        "font/woff2" => bytes.starts_with(b"wOF2"),
+        _ => bytes.starts_with(b"OTTO") || bytes.starts_with(b"\0\x01\0\0"),
+    }
+}
+
+impl<'a> Build<'a> {
+    fn charge(&mut self, size: u64) -> Result<()> {
+        self.cancel.check().map_err(EpubError::from)?;
+        self.remaining = self
+            .remaining
+            .checked_sub(size)
+            .ok_or(EpubError::LimitExceeded)?;
+        Ok(())
+    }
+
+    // Never turn source errors, cancellation, corruption or limits into a
+    // successful fallback. Only a missing capability or member can advance.
+    fn fallback<T>(
+        &mut self,
+        mut item: &'a Resource,
+        mut load: impl FnMut(&mut Self, &'a Resource) -> Result<T>,
+    ) -> Result<T> {
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            self.charge((item.id.len() + item.media_type.len()) as u64)?;
+            if seen.contains(&item.id.as_str()) {
+                return Err(Error::Unavailable(Missing::FallbackCycle));
+            }
+            seen.push(item.id.as_str());
+            let result = if self.publication.book.members.contains_key(&item.path) {
+                match load(self, item) {
+                    Err(Error::Epub(EpubError::Unsupported)) => {
+                        Err(Error::Unavailable(Missing::Encoding))
+                    }
+                    other => other,
+                }
+            } else {
+                Err(Error::Unavailable(Missing::Member))
+            };
+            if let (Err(Error::Unavailable(_)), Some(next)) = (&result, &item.fallback) {
+                item = self
+                    .publication
+                    .manifest()
+                    .get(next)
+                    .ok_or(Error::Unavailable(Missing::ManifestItem))?;
+            } else {
+                return result;
+            }
+        }
+        Err(Error::Unavailable(Missing::FallbackDepth))
+    }
+
+    fn asset(&mut self, base: &str, href: &str, kind: Kind) -> Result<Option<String>> {
+        self.charge(base.len() as u64)?;
+        let Ok(path) = resolve(base, href) else {
+            return Ok(None);
+        };
+        let result = match self.by_path.get(path.as_str()).copied() {
+            Some(item) => self.fallback(item, |b, r| b.load_asset(r, kind)),
+            None => Err(Error::Unavailable(Missing::ManifestItem)),
+        };
+        match result {
+            Err(Error::Unavailable(why)) => {
+                self.missing.insert(path, why);
+                if self.missing.len() > 256 {
+                    return Err(EpubError::LimitExceeded.into());
+                }
+                Ok(None)
+            }
+            other => other.map(Some),
+        }
+    }
+
+    fn load_asset(&mut self, item: &'a Resource, kind: Kind) -> Result<String> {
+        if !kind.supports(&item.media_type) {
+            return Err(Error::Unavailable(Missing::MediaType(
+                item.media_type.clone(),
+            )));
+        }
+        if let Some(url) = self.urls.get(item.path.as_str()) {
+            return Ok(url.clone());
+        }
+        let book = self.publication.book;
+        self.charge(book.members[&item.path].size)?;
+        let mut bytes = book.read(&item.path, self.cancel)?;
+        if let Some(fonts) = &self.publication.package.fonts
+            && fonts.restore(&item.path, &mut bytes)
+            && !ttf_parser::Face::parse(&bytes, 0).is_ok_and(|face| {
+                let tables = face.tables();
+                tables.cmap.is_some() && (tables.glyf.is_some() || tables.cff.is_some())
+            })
+        {
+            return Err(Error::Unavailable(Missing::ObfuscatedFont));
+        }
+        if matches!(kind, Kind::Stylesheet) {
+            let css = std::str::from_utf8(&bytes).map_err(|_| EpubError::Unsupported)?;
+            bytes = self.sheet(&item.path, css)?.into_bytes();
+        } else if !binary_signature(&item.media_type, &bytes) {
+            return Err(Error::Unavailable(Missing::Encoding));
+        }
+        if self.assets.len() >= 256 {
+            return Err(EpubError::LimitExceeded.into());
+        }
+        let url = format!("hebi-resource:{}-{}", self.id.0, self.assets.len());
+        self.assets.insert(
+            url.clone(),
+            Asset {
+                path: item.path.clone(),
+                media_type: item.media_type.clone(),
+                bytes,
+            },
+        );
+        self.urls.insert(&item.path, url.clone());
+        Ok(url)
+    }
+}
