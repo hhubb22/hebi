@@ -12,3 +12,8 @@ roxmltree = "0.21"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 unicode-normalization = "0.1.26"
+
+[[example]]
+name = "desktop_probe"
+path = "hosts/desktop/bridge.rs"
+crate-type = ["cdylib"]

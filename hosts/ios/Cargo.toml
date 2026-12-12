@@ -1,0 +1,20 @@
+[package]
+name = "hebi_ios"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "generate"
+path = "src/generate.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+hebi = { path = "../.." }
+uniffi = { version = "=0.31.0", default-features = false }

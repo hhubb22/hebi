@@ -1,0 +1,5 @@
+/target/
+/.build/
+/.swiftpm/
+/Sources/HebiHost/hebi_ios.swift
+/Sources/hebi_iosFFI/
