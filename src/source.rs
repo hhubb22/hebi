@@ -37,3 +37,6 @@ mod tests {
         );
     }
 }
+
+mod bytes;
+pub use bytes::*;
