@@ -2,6 +2,7 @@
 //! binds each open instance to one pinned source handle.
 
 pub mod budget;
+pub mod reading;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -33,6 +34,8 @@ pub enum Stage {
     Probe,
     RequestGrant,
     LoadRoot,
+    Render,
+    VerifyRevision,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,10 +138,9 @@ impl Session {
         self.generation
     }
 
-    fn dispatch(&mut self, stage: Stage) -> Output {
-        debug_assert!(self.pending.is_none());
+    fn effect(&mut self, stage: Stage) -> Effect {
         self.sequence = self.sequence.checked_add(1).expect("work IDs exhausted");
-        let effect = Effect {
+        Effect {
             id: WorkId {
                 instance: self.instance,
                 sequence: self.sequence,
@@ -146,7 +148,12 @@ impl Session {
             stage,
             source: self.source,
             generation: self.generation,
-        };
+        }
+    }
+
+    fn dispatch(&mut self, stage: Stage) -> Output {
+        debug_assert!(self.pending.is_none());
+        let effect = self.effect(stage);
         self.pending = Some(effect);
         Output {
             effect: Some(effect),

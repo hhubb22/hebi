@@ -9,4 +9,5 @@ pub mod navigation;
 pub mod pdf;
 pub mod raster;
 pub mod session;
+pub mod sidecar;
 pub mod source;

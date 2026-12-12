@@ -1,7 +1,7 @@
 //! Per-document reservations for a serial session. Keep the wrapper alive
 //! across Close until cancelled work has stopped and all leases are returned.
 
-use super::{Effect, Event, Failure, Outcome, Output, Session, WorkId};
+use super::{Effect, Event, Failure, Outcome, Output, Session, Stage, State, WorkId};
 use crate::source::Cancellation;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -82,6 +82,18 @@ impl BudgetedSession {
     /// Pass the signal to the executor with the effect, including source reads.
     pub fn cancellation(&self, id: WorkId) -> Option<Arc<Cancellation>> {
         self.jobs.get(&id)?.token.clone()
+    }
+
+    // Unlike opening, ready work is concurrent and scoped to individual views.
+    pub(super) fn start(
+        &mut self,
+        stage: Stage,
+        bytes: Reservation,
+    ) -> Result<(WorkId, Arc<Cancellation>), BudgetExceeded> {
+        debug_assert_eq!(self.session.state(), State::Ready);
+        let effect = self.session.effect(stage);
+        self.reserve(effect, bytes)?;
+        Ok((effect.id, self.cancellation(effect.id).unwrap()))
     }
 
     /// Reserve before handing an effect to the host. On rejection the session
