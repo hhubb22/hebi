@@ -1,7 +1,18 @@
 //! CPU reference rasterizer. Device coordinates start at the top left.
 //! Rows run downward. Source and destination RGBA use straight alpha.
 
+mod path;
+pub use path::{FillRule, Paint, PathCommand, Point};
+pub(crate) use path::{MAX_COMMANDS, MAX_DASH};
+
+use crate::source::Cancellation;
 use std::ops::Range;
+
+type Edge = [[i64; 2]; 2];
+
+fn check(cancel: &Cancellation) -> Result<(), Error> {
+    cancel.check().map_err(|_| Error::Cancelled)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -34,6 +45,8 @@ pub enum Error {
     Stride,
     Length,
     InvalidPath,
+    LimitExceeded,
+    Cancelled,
     Allocation,
 }
 
@@ -60,18 +73,44 @@ impl Layout {
 pub struct Surface {
     layout: Layout,
     bytes: Box<[u8]>,
+    origin: [u32; 2],
+}
+
+pub(crate) struct Clip<'a> {
+    pub bounds: [Range<u32>; 2],
+    /// Optional binary mask in tightly packed tile-local coordinates.
+    pub mask: Option<&'a [u8]>,
 }
 
 /// Maps (x,y) to (a*x + c*y + e, b*x + d*y + f).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Affine(pub [f64; 6]);
 
 impl Affine {
     pub const IDENTITY: Self = Self([1., 0., 0., 1., 0., 0.]);
 
-    fn map(self, [x, y]: [f64; 2]) -> Result<[i64; 2], Error> {
+    pub fn apply(self, [x, y]: Point) -> Point {
         let [a, b, c, d, e, f] = self.0;
-        let point = [a * x + c * y + e, b * x + d * y + f];
+        [a * x + c * y + e, b * x + d * y + f]
+    }
+
+    /// Apply `local` first, then this transform.
+    pub fn concat(self, local: Self) -> Self {
+        let [a, b, c, d, _, _] = self.0;
+        let [u, v, w, x, y, z] = local.0;
+        let [e, f] = self.apply([y, z]);
+        Self([
+            a * u + c * v,
+            b * u + d * v,
+            a * w + c * x,
+            b * w + d * x,
+            e,
+            f,
+        ])
+    }
+
+    fn map(self, p: Point) -> Result<[i64; 2], Error> {
+        let point = self.apply(p);
         // Bound coordinates before fixed-point conversion and edge products.
         if !point.iter().all(|v| v.abs() <= u32::MAX as f64) {
             return Err(Error::InvalidPath);
@@ -85,7 +124,22 @@ impl Surface {
         if layout.byte_len()? != bytes.len() {
             return Err(Error::Length);
         }
-        Ok(Self { layout, bytes })
+        Ok(Self {
+            layout,
+            bytes,
+            origin: [0, 0],
+        })
+    }
+
+    /// Position this tile on the device. Use the same transform, clip and
+    /// complete path as for the full image, including off-tile segments.
+    pub fn with_origin(mut self, origin: [u32; 2]) -> Self {
+        self.origin = origin;
+        self
+    }
+
+    pub fn origin(&self) -> [u32; 2] {
+        self.origin
     }
 
     pub fn layout(&self) -> Layout {
@@ -113,44 +167,117 @@ impl Surface {
         if path.len() < 3 {
             return Err(Error::InvalidPath);
         }
-        let mut vertices = Vec::new();
-        vertices
-            .try_reserve_exact(path.len())
-            .map_err(|_| Error::Allocation)?;
-        let mut crossings = Vec::new();
-        crossings
-            .try_reserve_exact(path.len())
-            .map_err(|_| Error::Allocation)?;
-        let mut top = i64::MAX;
-        let mut bottom = i64::MIN;
-        for &point in path {
-            let [x, y] = transform.map(point)?;
-            top = top.min(y);
-            bottom = bottom.max(y);
-            vertices.push([x, y]);
+        let commands = path.iter().enumerate().map(|(i, &p)| {
+            if i == 0 {
+                PathCommand::MoveTo(p)
+            } else {
+                PathCommand::LineTo(p)
+            }
+        });
+        let cancel = Cancellation::default();
+        let rule = FillRule::EvenOdd;
+        let edges = path::edges(commands, Paint::Fill(rule), transform, &cancel)?;
+        self.scan(
+            &edges,
+            rule,
+            Clip {
+                bounds: clip,
+                mask: None,
+            },
+            rgba,
+            &cancel,
+        )
+    }
+
+    /// Paint one compound path. Clip ranges are half-open device coordinates.
+    /// Invalid or excessive geometry fails before painting. Discard the tile
+    /// on cancellation: scan conversion can stop after partial writes.
+    pub fn draw_path(
+        &mut self,
+        commands: &[PathCommand],
+        paint: Paint<'_>,
+        transform: Affine,
+        clip: [Range<u32>; 2],
+        rgba: [u8; 4],
+        cancel: &Cancellation,
+    ) -> Result<(), Error> {
+        self.draw_clipped(
+            commands,
+            paint,
+            transform,
+            Clip {
+                bounds: clip,
+                mask: None,
+            },
+            rgba,
+            cancel,
+        )
+    }
+
+    pub(crate) fn draw_clipped(
+        &mut self,
+        commands: &[PathCommand],
+        paint: Paint<'_>,
+        transform: Affine,
+        clip: Clip<'_>,
+        rgba: [u8; 4],
+        cancel: &Cancellation,
+    ) -> Result<(), Error> {
+        let edges = path::edges(commands.iter().copied(), paint, transform, cancel)?;
+        let rule = match paint {
+            Paint::Fill(rule) => rule,
+            Paint::Stroke { .. } | Paint::Hairline { .. } => FillRule::NonZero,
+        };
+        self.scan(&edges, rule, clip, rgba, cancel)
+    }
+
+    fn scan(
+        &mut self,
+        edges: &[Edge],
+        rule: FillRule,
+        Clip {
+            bounds: [xs, ys],
+            mask,
+        }: Clip<'_>,
+        rgba: [u8; 4],
+        cancel: &Cancellation,
+    ) -> Result<(), Error> {
+        check(cancel)?;
+        let width = self.layout.width as usize;
+        if mask.is_some_and(|m| m.len() != width * self.layout.height as usize) {
+            return Err(Error::Length);
         }
-        let [xs, ys] = clip;
-        let right = xs.end.min(self.layout.width);
-        let first = ys.start.max(top.div_euclid(256).max(0) as u32);
-        let last = ys
-            .end
-            .min(self.layout.height)
-            .min((bottom.div_euclid(256) + 1).clamp(0, u32::MAX as i64) as u32);
-        if xs.start >= right || rgba[3] == 0 {
+        let [ox, oy] = self.origin;
+        let left = xs.start.max(ox);
+        let right = xs.end.min(ox.saturating_add(self.layout.width));
+        if edges.is_empty() || left >= right || rgba[3] == 0 {
             return Ok(());
         }
+        let mut top = i64::MAX;
+        let mut bottom = i64::MIN;
+        for &[a, b] in edges {
+            top = top.min(a[1]).min(b[1]);
+            bottom = bottom.max(a[1]).max(b[1]);
+        }
+        let first = ys.start.max(oy).max(top.div_euclid(256).max(0) as u32);
+        let last = ys
+            .end
+            .min(oy.saturating_add(self.layout.height))
+            .min((bottom.div_euclid(256) + 1).clamp(0, u32::MAX as i64) as u32);
+        if first >= last {
+            return Ok(());
+        }
+        let mut crossings = Vec::new();
+        crossings
+            .try_reserve_exact(edges.len())
+            .map_err(|_| Error::Allocation)?;
         let channels = self.layout.format.channels();
         for row in first..last {
+            check(cancel)?;
             let sample = i64::from(row) * 256 + 128;
             crossings.clear();
-            let mut prev = vertices[vertices.len() - 1];
-            for &next in &vertices {
-                let ([x0, y0], [x1, y1]) = if prev[1] <= next[1] {
-                    (prev, next)
-                } else {
-                    (next, prev)
-                };
-                prev = next;
+            for &[a, b] in edges {
+                let ([x0, y0], [x1, y1], delta) = if a[1] < b[1] { (a, b, 1) } else { (b, a, -1) };
                 if !(y0..y1).contains(&sample) {
                     continue;
                 }
@@ -159,19 +286,35 @@ impl Surface {
                 let dy = i128::from(y1 - y0);
                 let num = i128::from(x0 - 128) * dy + i128::from(x1 - x0) * i128::from(sample - y0);
                 let x = -(-num).div_euclid(256 * dy);
-                crossings.push(x.clamp(i128::from(xs.start), i128::from(right)) as usize);
+                crossings.push((x.clamp(i128::from(left), i128::from(right)) as u32, delta));
             }
             crossings.sort_unstable();
-            let offset = row as usize * self.layout.stride;
-            for pair in crossings.as_chunks::<2>().0 {
-                let span =
-                    &mut self.bytes[offset + pair[0] * channels..offset + pair[1] * channels];
-                for pixel in span.chunks_exact_mut(channels) {
-                    over(pixel, rgba);
+            let row_start = (row - oy) as usize * self.layout.stride;
+            let mut start = row_start;
+            let mut winding = 0i32;
+            for &(x, delta) in &crossings {
+                let end = row_start + (x - ox) as usize * channels;
+                let inside = match rule {
+                    FillRule::EvenOdd => winding % 2 != 0,
+                    FillRule::NonZero => winding != 0,
+                };
+                if inside {
+                    let mut i = (row - oy) as usize * width + (start - row_start) / channels;
+                    for block in self.bytes[start..end].chunks_mut(4096 * channels) {
+                        check(cancel)?;
+                        for pixel in block.chunks_exact_mut(channels) {
+                            if mask.is_none_or(|m| m[i] != 0) {
+                                over(pixel, rgba);
+                            }
+                            i += 1;
+                        }
+                    }
                 }
+                winding += delta;
+                start = end;
             }
         }
-        Ok(())
+        check(cancel)
     }
 }
 

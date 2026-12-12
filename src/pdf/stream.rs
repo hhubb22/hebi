@@ -1,11 +1,63 @@
 use super::*;
-use miniz_oxide::inflate::{TINFLStatus, decompress_to_vec_zlib_with_limit};
+use pages::{Object, reference};
 
-fn stream<'a>(
+/// A decoded stream and its original dictionary, including any indirect references.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stream {
+    pub reference: ObjectRef,
+    pub dictionary: Vec<u8>,
+    pub data: Vec<u8>,
+}
+
+pub(super) struct Budget {
+    encoded: usize,
+    decoded: usize,
+    dictionaries: usize,
+}
+
+impl Budget {
+    pub(super) fn new(limits: Limits) -> Self {
+        Self {
+            encoded: limits.section_bytes,
+            decoded: limits.decoded_bytes,
+            dictionaries: limits.section_bytes,
+        }
+    }
+
+    fn charge_input(&mut self, len: u64) -> Result<usize> {
+        if len > self.encoded as u64 {
+            return Err(Error::Limit);
+        }
+        self.encoded -= len as usize;
+        Ok(len as usize)
+    }
+}
+
+// /Length, not a search for endstream, determines the end of binary data.
+fn payload(bytes: &[u8], len: usize) -> Result<&[u8]> {
+    let (raw, rest) = bytes.split_at_checked(len).ok_or(Error::Bounds)?;
+    let mut end = Cursor(rest);
+    end.consume(b"\r");
+    end.consume(b"\n");
+    if !end.0.starts_with(b"endstream") {
+        return Err(Error::Invalid);
+    }
+    end.expect(b"endstream")?;
+    end.expect(b"endobj")?;
+    if end.0.is_empty() {
+        return Err(Error::Limit);
+    }
+    Ok(raw)
+}
+
+fn bootstrap_stream<'a>(
     bytes: &'a [u8],
     kind: &[u8],
     expected: Option<u32>,
+    key: Option<&standard::FileKey>,
     limit: usize,
+    budget: &mut Budget,
+    cancel: &Cancellation,
 ) -> Result<(Dict<'a>, Vec<u8>)> {
     let mut input = Cursor(bytes);
     let n = input.number()?;
@@ -18,92 +70,148 @@ fn stream<'a>(
         return Err(Error::Invalid);
     }
     input.expect(b"stream")?;
-    input.consume(b"\r");
-    if !input.consume(b"\n") {
-        return Err(Error::Invalid);
-    }
-    let len = dict.number(b"/Length")?.try_into()?;
-    let (raw, rest) = input.0.split_at_checked(len).ok_or(Error::Bounds)?;
-    let mut end = Cursor(rest);
-    end.expect(b"endstream")?;
-    end.expect(b"endobj")?;
-    let mut decoded = match dict.get(b"/Filter") {
-        None => raw.to_vec(),
-        Some(b"/FlateDecode" | b"[/FlateDecode]") => decompress_to_vec_zlib_with_limit(raw, limit)
-            .map_err(|e| {
-                if e.status == TINFLStatus::HasMoreOutput {
-                    Error::Limit
-                } else {
-                    Error::Invalid
-                }
-            })?,
-        _ => return Err(Error::Unsupported),
-    };
-    if let Some(params) = dict.get(b"/DecodeParms") {
-        let p = Cursor(params).dict()?;
-        match p.optional(b"/Predictor")?.unwrap_or(1) {
-            1 => (),
-            10..=15
-                if p.optional(b"/Colors")?.unwrap_or(1) == 1
-                    && p.optional(b"/BitsPerComponent")?.unwrap_or(8) == 8 =>
-            {
-                png_rows(
-                    &mut decoded,
-                    p.optional(b"/Columns")?.unwrap_or(1).try_into()?,
-                )?;
-            }
-            _ => return Err(Error::Unsupported),
-        }
-    }
+    input.stream_eol()?;
+    let len = budget.charge_input(dict.number(b"/Length")?)?;
+    let raw = payload(input.0, len)?;
+    let clear = key.map(|k| k.decrypt(raw)).transpose()?;
+    let decoded = filters::decode(
+        &dict,
+        clear.as_deref().map_or(raw, Vec::as_slice),
+        limit,
+        &mut budget.decoded,
+        cancel,
+    )?;
     Ok((dict, decoded))
 }
 
-// PNG predictors for single-channel 8-bit rows, common in xref streams.
-fn png_rows(data: &mut Vec<u8>, width: usize) -> Result<()> {
-    if width == 0 || width >= data.len() || !data.len().is_multiple_of(width + 1) {
-        return Err(Error::Invalid);
+impl Bootstrap<'_> {
+    /// Fetch one stream, including a font program, image or Form XObject.
+    pub fn stream(&self, id: ObjectRef, cancel: &Cancellation) -> Result<Stream> {
+        let mut budget = Budget::new(self.limits);
+        let object = self.read_object(id, &mut budget, cancel)?;
+        self.decode_stream(id, object, &mut budget, cancel)
     }
-    let mut out = 0;
-    for row in (0..data.len()).step_by(width + 1) {
-        let filter = data[row];
-        for x in 0..width {
-            let left = if x == 0 { 0 } else { data[out - 1] };
-            let up = if row == 0 { 0 } else { data[out - width] };
-            let pred = match filter {
-                0 => 0,
-                1 => left,
-                2 => up,
-                3 => ((left as u16 + up as u16) / 2) as u8,
-                4 => {
-                    let corner = if row == 0 || x == 0 {
-                        0
-                    } else {
-                        data[out - width - 1]
-                    };
-                    let p = i32::from(left) + i32::from(up) - i32::from(corner);
-                    [left, up, corner]
-                        .into_iter()
-                        .min_by_key(|&c| (p - i32::from(c)).abs())
-                        .unwrap()
+
+    fn decode_stream(
+        &self,
+        id: ObjectRef,
+        object: Object,
+        budget: &mut Budget,
+        cancel: &Cancellation,
+    ) -> Result<Stream> {
+        let Object::Stream { dictionary, start } = object else {
+            return Err(Error::Invalid);
+        };
+        budget.dictionaries = budget
+            .dictionaries
+            .checked_sub(dictionary.len())
+            .ok_or(Error::Limit)?;
+        let dict = Cursor(&dictionary).dict()?;
+        let length = self.resolve_from(
+            dict.get(b"/Length").ok_or(Error::Invalid)?,
+            Some(id),
+            budget,
+            cancel,
+        )?;
+        let mut input = Cursor(&length);
+        let len = budget.charge_input(input.number()?)?;
+        if !input.0.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let size = self.source.size();
+        let mut range =
+            crate::source::checked_range(size, start.0, len as u64).ok_or(Error::Bounds)?;
+        // Leave bounded lookahead for the closing keywords and their separators.
+        let lookahead = self.limits.section_bytes.min(4096) as u64;
+        range.end = size.min(range.end.saturating_add(lookahead));
+        let bytes = self.source.read(range, cancel)?;
+        cancel.check()?;
+        let raw = payload(&bytes, len)?;
+        let clear = self
+            .security
+            .key()?
+            .map(|key| key.decrypt(raw))
+            .transpose()?;
+        let data = filters::decode(
+            &dict,
+            clear.as_deref().map_or(raw, Vec::as_slice),
+            self.limits.section_bytes,
+            &mut budget.decoded,
+            cancel,
+        )?;
+        cancel.check()?;
+        Ok(Stream {
+            reference: id,
+            dictionary,
+            data,
+        })
+    }
+
+    /// Read /Contents for a page reference without interpreting operators or
+    /// flattening stream boundaries. Repeated references retain their order.
+    pub fn page_contents(&self, page: ObjectRef, cancel: &Cancellation) -> Result<Vec<Stream>> {
+        let mut budget = Budget::new(self.limits);
+        let Object::Value(bytes) = self.read_object(page, &mut budget, cancel)? else {
+            return Err(Error::Invalid);
+        };
+        let dict = Cursor(&bytes).dict()?;
+        if dict.get(b"/Type") != Some(b"/Page") {
+            return Err(Error::Invalid);
+        }
+        let contents = dict.get(b"/Contents").unwrap_or(b"null");
+        let indirect;
+        let array = if contents == b"null" || contents.starts_with(b"[") {
+            contents
+        } else {
+            let id = reference(&mut Cursor(contents))?;
+            match self.read_object(id, &mut budget, cancel)? {
+                stream @ Object::Stream { .. } => {
+                    return Ok(vec![self.decode_stream(id, stream, &mut budget, cancel)?]);
                 }
-                _ => return Err(Error::Invalid),
-            };
-            data[out] = data[row + x + 1].wrapping_add(pred);
-            out += 1;
+                Object::Value(value) => {
+                    indirect = value;
+                    &indirect
+                }
+            }
+        };
+        cancel.check()?;
+        if array == b"null" {
+            return Ok(vec![]);
+        }
+        let mut streams = Vec::new();
+        let mut input = Cursor(array);
+        input.expect(b"[")?;
+        loop {
+            cancel.check()?;
+            input.skip();
+            if input.consume(b"]") {
+                return Ok(streams);
+            }
+            if streams.len() >= self.limits.entries {
+                return Err(Error::Limit);
+            }
+            let id = reference(&mut input)?;
+            let stream = self.read_object(id, &mut budget, cancel)?;
+            streams.push(self.decode_stream(id, stream, &mut budget, cancel)?);
         }
     }
-    data.truncate(out);
-    Ok(())
-}
 
-impl Bootstrap<'_> {
     pub(super) fn xref_stream<'b>(
         &self,
         bytes: &'b [u8],
         section: &mut BTreeMap<u32, Entry>,
         budget: &mut usize,
+        cancel: &Cancellation,
     ) -> Result<Dict<'b>> {
-        let (dict, decoded) = stream(bytes, b"/XRef", None, self.limits.section_bytes)?;
+        let (dict, decoded) = bootstrap_stream(
+            bytes,
+            b"/XRef",
+            None,
+            None,
+            self.limits.section_bytes,
+            &mut Budget::new(self.limits),
+            cancel,
+        )?;
         let widths = dict.array(b"/W", 3)?;
         if widths.len() != 3 || widths.iter().any(|&w| w > 8) || widths.iter().all(|&w| w == 0) {
             return Err(Error::Invalid);
@@ -163,9 +271,17 @@ impl Bootstrap<'_> {
     /// Fetch a compressed object on demand. Its container must be a direct,
     /// generation-zero object, never another compressed object.
     pub fn compressed_object(&self, n: u32, cancel: &Cancellation) -> Result<Vec<u8>> {
-        if self.encrypted {
-            return Err(Error::Encrypted);
-        }
+        self.compressed_with_budget(n, &mut Budget::new(self.limits), cancel)
+    }
+
+    pub(super) fn compressed_with_budget(
+        &self,
+        n: u32,
+        budget: &mut Budget,
+        cancel: &Cancellation,
+    ) -> Result<Vec<u8>> {
+        cancel.check()?;
+        let key = self.security.key()?;
         let Some(Entry::Compressed { stream: id, index }) = self.entry(n) else {
             return Err(Error::Invalid);
         };
@@ -177,7 +293,15 @@ impl Bootstrap<'_> {
             return Err(Error::Invalid);
         };
         let bytes = self.window(offset, cancel)?;
-        let (dict, decoded) = stream(&bytes, b"/ObjStm", Some(id), self.limits.section_bytes)?;
+        let (dict, decoded) = bootstrap_stream(
+            &bytes,
+            b"/ObjStm",
+            Some(id),
+            key,
+            self.limits.section_bytes,
+            budget,
+            cancel,
+        )?;
         let count = usize::try_from(dict.number(b"/N")?)?;
         if count > self.limits.entries {
             return Err(Error::Limit);

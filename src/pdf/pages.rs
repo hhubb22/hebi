@@ -12,6 +12,8 @@ pub struct Page {
     pub media_box: [f64; 4],
     pub crop_box: [f64; 4],
     pub rotation: u16,
+    /// Size of a default user space unit in multiples of 1/72 inch.
+    pub user_unit: f64,
     pub resources: Vec<u8>,
 }
 
@@ -22,7 +24,7 @@ pub struct PageTree<'pdf, 'src> {
     count: usize,
 }
 
-fn reference(input: &mut Cursor<'_>) -> Result<ObjectRef> {
+pub(super) fn reference(input: &mut Cursor<'_>) -> Result<ObjectRef> {
     let id = (input.number()?.try_into()?, input.number()?.try_into()?);
     input.expect(b"R")?;
     Ok(id)
@@ -34,7 +36,29 @@ fn required<'a>(dict: &Dict<'a>, key: &[u8]) -> Result<&'a [u8]> {
         .ok_or(Error::Invalid)
 }
 
-fn direct(bytes: &[u8], id: ObjectRef, eof: bool) -> Result<&[u8]> {
+pub(super) fn real(token: &[u8]) -> Result<f64> {
+    if !token
+        .iter()
+        .all(|c| matches!(c, b'0'..=b'9' | b'+' | b'-' | b'.'))
+    {
+        return Err(Error::Invalid);
+    }
+    std::str::from_utf8(token)
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|n| n.is_finite())
+        .ok_or(Error::Invalid)
+}
+
+pub(super) enum Object {
+    Value(Vec<u8>),
+    Stream {
+        dictionary: Vec<u8>,
+        start: Physical,
+    },
+}
+
+pub(super) fn direct(bytes: &[u8], id: ObjectRef, offset: Physical, eof: bool) -> Result<Object> {
     let mut input = Cursor(bytes);
     if input.number()? != u64::from(id.0) || input.number()? != u64::from(id.1) {
         return Err(Error::Invalid);
@@ -42,30 +66,50 @@ fn direct(bytes: &[u8], id: ObjectRef, eof: bool) -> Result<&[u8]> {
     input.expect(b"obj")?;
     let value = input.value(0)?;
     match input.token()? {
-        b"stream" => Err(Error::Unsupported),
-        b"endobj" if eof || !input.0.is_empty() => Ok(value),
+        b"stream" if value.starts_with(b"<<") => {
+            input.stream_eol()?;
+            let prefix = (bytes.len() - input.0.len()) as u64;
+            Ok(Object::Stream {
+                dictionary: value.to_vec(),
+                start: Physical(offset.0.checked_add(prefix).ok_or(Error::Bounds)?),
+            })
+        }
+        b"endobj" if eof || !input.0.is_empty() => Ok(Object::Value(value.to_vec())),
         _ => Err(Error::Invalid),
     }
 }
 
 impl<'src> Bootstrap<'src> {
-    /// Fetch one non-stream object, preserving its original value syntax.
+    /// Fetch one non-stream object. Decrypted strings use hex syntax.
     /// Do not follow nested references or fall back to older generations.
     pub fn object(&self, id: ObjectRef, cancel: &Cancellation) -> Result<Vec<u8>> {
+        match self.read_object(id, &mut Budget::new(self.limits), cancel)? {
+            Object::Value(value) => Ok(value),
+            Object::Stream { .. } => Err(Error::Unsupported),
+        }
+    }
+
+    pub(super) fn read_object(
+        &self,
+        id: ObjectRef,
+        budget: &mut Budget,
+        cancel: &Cancellation,
+    ) -> Result<Object> {
         cancel.check()?;
-        if self.encrypted {
+        let key = self.security.key()?;
+        if matches!(self.security, Security::Licensed(encrypt, _) if encrypt == id) {
             return Err(Error::Encrypted);
         }
         match self.entry(id.0) {
             Some(Entry::Compressed { .. }) if id.1 == 0 => {
-                let bytes = self.compressed_object(id.0, cancel)?;
+                let bytes = self.compressed_with_budget(id.0, budget, cancel)?;
                 let mut input = Cursor(&bytes);
                 let value = input.value(0)?;
                 input.skip();
                 if !input.0.is_empty() {
                     return Err(Error::Invalid);
                 }
-                Ok(value.to_vec())
+                Ok(Object::Value(value.to_vec()))
             }
             Some(Entry::Direct { offset, generation }) if generation == id.1 => {
                 let available = self.source.size() - offset.0;
@@ -73,13 +117,19 @@ impl<'src> Bootstrap<'src> {
                 let mut size = limit.min(4096);
                 loop {
                     let bytes = self.source.read(offset.0..offset.0 + size, cancel)?;
-                    match direct(&bytes, id, size == available) {
-                        Ok(value) => return Ok(value.to_vec()),
+                    cancel.check()?;
+                    match direct(&bytes, id, offset, size == available) {
                         Err(Error::Invalid) if size < limit => {
                             size = limit.min(size.saturating_mul(2))
                         }
                         Err(Error::Invalid) if size < available => return Err(Error::Limit),
-                        Err(e) => return Err(e),
+                        Ok(mut object) => {
+                            if let Some(key) = key {
+                                key.strings(&mut object, self.limits.section_bytes, cancel)?;
+                            }
+                            return Ok(object);
+                        }
+                        result => return result,
                     }
                 }
             }
@@ -89,9 +139,19 @@ impl<'src> Bootstrap<'src> {
 
     /// Resolve indirect scalar, array and dictionary attributes with bounded
     /// reference chasing. A raw page reference is never replaced in the index.
-    fn resolve(&self, value: &[u8], cancel: &Cancellation) -> Result<Vec<u8>> {
+    pub(super) fn resolve(&self, value: &[u8], cancel: &Cancellation) -> Result<Vec<u8>> {
+        self.resolve_from(value, None, &mut Budget::new(self.limits), cancel)
+    }
+
+    pub(super) fn resolve_from(
+        &self,
+        value: &[u8],
+        owner: Option<ObjectRef>,
+        budget: &mut Budget,
+        cancel: &Cancellation,
+    ) -> Result<Vec<u8>> {
         let mut bytes = value.to_vec();
-        let mut seen = BTreeSet::new();
+        let mut seen: BTreeSet<_> = owner.into_iter().collect();
         while bytes.first().is_some_and(u8::is_ascii_digit) && bytes.ends_with(b"R") {
             let id = reference(&mut Cursor(&bytes))?;
             if !seen.insert(id) {
@@ -100,7 +160,10 @@ impl<'src> Bootstrap<'src> {
             if seen.len() > MAX_DEPTH {
                 return Err(Error::Limit);
             }
-            bytes = self.object(id, cancel)?;
+            let Object::Value(value) = self.read_object(id, budget, cancel)? else {
+                return Err(Error::Invalid);
+            };
+            bytes = value;
         }
         Ok(bytes)
     }
@@ -238,13 +301,21 @@ impl PageTree<'_, '_> {
                     continue 'path;
                 }
                 attributes.overlay(&dict);
-                return self.leaf(id, attributes, cancel);
+                // Unlike the page boxes and resources, /UserUnit is not inherited.
+                let unit = dict.get(b"/UserUnit").unwrap_or(b"null");
+                return self.leaf(id, attributes, unit, cancel);
             }
         }
         Err(Error::Limit)
     }
 
-    fn leaf(&self, reference: ObjectRef, attrs: Attributes, cancel: &Cancellation) -> Result<Page> {
+    fn leaf(
+        &self,
+        reference: ObjectRef,
+        attrs: Attributes,
+        unit: &[u8],
+        cancel: &Cancellation,
+    ) -> Result<Page> {
         let resolve = |raw: &[u8]| self.pdf.resolve(raw, cancel);
         let rectangle = |value: &[u8]| -> Result<[f64; 4]> {
             let bytes = resolve(value)?;
@@ -252,18 +323,7 @@ impl PageTree<'_, '_> {
             input.expect(b"[")?;
             let mut coords = [0.0; 4];
             for coord in &mut coords {
-                let token = resolve(input.value(0)?)?;
-                if !token
-                    .iter()
-                    .all(|c| matches!(c, b'0'..=b'9' | b'+' | b'-' | b'.'))
-                {
-                    return Err(Error::Invalid);
-                }
-                *coord = std::str::from_utf8(&token)
-                    .ok()
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .filter(|n| n.is_finite())
-                    .ok_or(Error::Invalid)?;
+                *coord = real(&resolve(input.value(0)?)?)?;
             }
             input.expect(b"]")?;
             Ok(coords)
@@ -280,7 +340,11 @@ impl PageTree<'_, '_> {
             .ok()
             .and_then(|s| s.parse::<i64>().ok())
             .ok_or(Error::Invalid)?;
-        if degrees % 90 != 0 {
+        let user_unit = match resolve(unit)?.as_slice() {
+            b"null" => 1.0,
+            token => real(token)?,
+        };
+        if degrees % 90 != 0 || user_unit <= 0.0 {
             return Err(Error::Invalid);
         }
         let resources = resolve(&attrs.resources.ok_or(Error::Invalid)?)?;
@@ -291,6 +355,7 @@ impl PageTree<'_, '_> {
             media_box,
             crop_box,
             rotation: degrees.rem_euclid(360) as u16,
+            user_unit,
             resources,
         })
     }

@@ -1,12 +1,20 @@
-//! Bounded PDF bootstrap over one pinned source. No heuristic repair or decryption.
+//! Bounded PDF bootstrap over one pinned source. Protected documents open locked.
+mod filters;
+pub mod font;
+pub mod graphics;
 mod pages;
+pub mod standard;
 mod stream;
 mod syntax;
+pub mod text;
 
 pub use pages::{ObjectRef, Page, PageTree};
+pub use stream::Stream;
 
 use crate::source::{ByteSource, Cancellation, ReadError};
+use standard::Security;
 use std::collections::{BTreeMap, BTreeSet};
+use stream::Budget;
 use syntax::{Cursor, Dict, space};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -48,8 +56,12 @@ pub struct Limits {
     pub revisions: usize,
     /// Cumulative entry count across sections, including replaced entries.
     pub entries: usize,
-    /// Maximum encoded section window and decoded stream size, each in bytes.
+    /// Bounds each section window and each filter's input and output. Also
+    /// caps encoded payloads and retained stream dictionaries per page, separately.
     pub section_bytes: usize,
+    /// Cumulative output across all filter stages in a stream or page read.
+    /// Unfiltered streams count once, as do repeated uses of each stream.
+    pub decoded_bytes: usize,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -57,6 +69,7 @@ impl Default for Limits {
             revisions: 64,
             entries: 250_000,
             section_bytes: 4 * 1024 * 1024,
+            decoded_bytes: 16 * 1024 * 1024,
         }
     }
 }
@@ -67,8 +80,9 @@ pub struct Bootstrap<'a> {
     header: Physical,
     version: (u8, u8),
     revisions: Vec<Logical>,
-    root: Option<(u32, u16)>,
-    encrypted: bool,
+    root: Option<ObjectRef>,
+    info: Option<ObjectRef>,
+    security: Security,
     entries: BTreeMap<u32, Entry>,
 }
 
@@ -110,9 +124,11 @@ impl<'a> Bootstrap<'a> {
             version,
             revisions: vec![],
             root: None,
-            encrypted: false,
+            info: None,
+            security: Security::Plain,
             entries: BTreeMap::new(),
         };
+        let mut info_seen = false;
         let mut visited = BTreeSet::new();
         let mut budget = limits.entries;
         while let Some(offset) = next {
@@ -135,12 +151,16 @@ impl<'a> Bootstrap<'a> {
                     }
                     let extra = pdf.window(pdf.physical(Logical(supplement))?, cancel)?;
                     let mut overrides = BTreeMap::new();
-                    pdf.xref_stream(&extra, &mut overrides, &mut budget)?;
+                    let supplemental =
+                        pdf.xref_stream(&extra, &mut overrides, &mut budget, cancel)?;
+                    if supplemental.get(b"/Encrypt").is_some() {
+                        pdf.security = Security::Locked(None);
+                    }
                     section.extend(overrides);
                 }
                 trailer
             } else {
-                pdf.xref_stream(&bytes, &mut section, &mut budget)?
+                pdf.xref_stream(&bytes, &mut section, &mut budget, cancel)?
             };
             let size = trailer.number(b"/Size")?;
             if section
@@ -153,11 +173,24 @@ impl<'a> Bootstrap<'a> {
             if pdf.root.is_none()
                 && let Some(value) = trailer.get(b"/Root")
             {
-                let mut r = Cursor(value);
-                pdf.root = Some((r.number()?.try_into()?, r.number()?.try_into()?));
-                r.expect(b"R")?;
+                pdf.root = Some(pages::reference(&mut Cursor(value))?);
             }
-            pdf.encrypted |= trailer.get(b"/Encrypt").is_some();
+            if !info_seen && let Some(value) = trailer.get(b"/Info") {
+                info_seen = true;
+                if value != b"null" {
+                    pdf.info = Some(pages::reference(&mut Cursor(value))?);
+                }
+            }
+            if let Some(value) = trailer.get(b"/Encrypt") {
+                // Any encryption declaration locks the document. Only a direct
+                // reference in a single, non-hybrid revision is eligible for R6.
+                let id = if trailer.get(b"/XRefStm").is_none() {
+                    pages::reference(&mut Cursor(value)).ok()
+                } else {
+                    None
+                };
+                pdf.security = Security::Locked(id);
+            }
             next = trailer.optional(b"/Prev")?;
             // Keep free entries as tombstones while walking newest to oldest.
             for (n, entry) in section {
@@ -181,8 +214,11 @@ impl<'a> Bootstrap<'a> {
     pub fn root(&self) -> Option<(u32, u16)> {
         self.root
     }
+    pub fn info(&self) -> Option<ObjectRef> {
+        self.info
+    }
     pub fn encrypted(&self) -> bool {
-        self.encrypted
+        !matches!(self.security, Security::Plain)
     }
     pub fn entry(&self, n: u32) -> Option<Entry> {
         self.entries.get(&n).copied()

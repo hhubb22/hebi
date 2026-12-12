@@ -86,6 +86,15 @@ impl<'a> Cursor<'a> {
             Err(Error::Invalid)
         }
     }
+    /// Only one LF or CRLF follows the stream keyword. Whitespace after
+    /// this delimiter belongs to the stream, including any leading NULs.
+    pub fn stream_eol(&mut self) -> Result<()> {
+        if self.consume(b"\r\n") || self.consume(b"\n") {
+            Ok(())
+        } else {
+            Err(Error::Invalid)
+        }
+    }
     pub(super) fn value(&mut self, depth: u8) -> Result<&'a [u8]> {
         if depth >= 32 {
             return Err(Error::Limit);

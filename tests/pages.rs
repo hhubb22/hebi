@@ -1,18 +1,9 @@
+#[path = "support/pdf.rs"]
+mod pdf;
+
 use hebi::pdf::{Bootstrap, Error, Limits, Logical, Physical};
 use hebi::source::{Cancellation, MemorySource, ReadError};
-
-fn document(objects: &[&str]) -> MemorySource {
-    let mut pdf = String::from("%PDF-1.7\n");
-    let mut offsets = String::new();
-    for (i, value) in objects.iter().enumerate() {
-        offsets.push_str(&format!("{:010} 00000 n\r\n", pdf.len()));
-        pdf.push_str(&format!("{} 0 obj\n{value}\nendobj\n", i + 1));
-    }
-    let xref = pdf.len();
-    let size = objects.len() + 1;
-    pdf.push_str(&format!("xref\n0 {size}\n0000000000 65535 f\r\n{offsets}trailer\n<</Size {size}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n"));
-    MemorySource::new(pdf.into_bytes())
-}
+use pdf::document;
 
 const CATALOG: &str = "<</Type/Catalog/Pages 2 0 R/Version/1.4>>";
 const CHILD: &str = "<</Type/Page/Parent 2 0 R>>";
@@ -21,15 +12,16 @@ const CHILD: &str = "<</Type/Page/Parent 2 0 R>>";
 fn lazy_selection_inheritance_and_sibling_isolation() {
     let source = document(&[
         CATALOG,
-        "<</Type/Pages/Count 2/Kids 6 0 R/MediaBox 7 0 R/Rotate -90/Resources 8 0 R>>",
+        "<</Type/Pages/Count 2/Kids 6 0 R/MediaBox 7 0 R/Rotate -90/Resources 8 0 R/UserUnit 42>>",
         "<</Type/Pages/Parent 2 0 R/Count 1/Kids[4 0 R]/CropBox[0 1 100 200]/Rotate 180>>",
-        "<</Type/Page/Parent 3 0 R/Resources<<>>/Rotate null>>",
+        "<</Type/Page/Parent 3 0 R/Resources<<>>/Rotate null/UserUnit 11 0 R>>",
         CHILD,
         "[3 0 R 5 0 R]",
         "[0 -1 9 0 R 841.92]",
         "<</Font 10 0 R>>",
         "595.32",
         "malformed unused font object",
+        "1.5",
     ]);
     let cancel = Cancellation::default();
     let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
@@ -44,9 +36,11 @@ fn lazy_selection_inheritance_and_sibling_isolation() {
     assert_eq!(second.crop_box, second.media_box);
     assert_eq!(second.rotation, 270);
     assert_eq!(second.resources, b"<</Font 10 0 R>>");
+    assert_eq!(second.user_unit, 1.0);
     let first = tree.page(0, &cancel).unwrap();
     assert_eq!(first.reference, (4, 0));
     assert_eq!(first.rotation, 180);
+    assert_eq!(first.user_unit, 1.5);
     assert_eq!(first.crop_box, [0., 1., 100., 200.]);
     assert_eq!(first.resources, b"<<>>");
     assert_eq!(tree.page(2, &cancel), Err(Error::Bounds));
@@ -55,6 +49,20 @@ fn lazy_selection_inheritance_and_sibling_isolation() {
         tree.page(0, &cancel),
         Err(Error::Read(ReadError::Cancelled))
     );
+}
+
+#[test]
+fn user_unit_is_a_positive_pdf_number() {
+    for unit in ["0", "-2.5", "1e2", "NaN", "(1)"] {
+        let source = document(&[
+            CATALOG,
+            "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 20 10]/Resources<<>>>>",
+            &format!("<</Type/Page/Parent 2 0 R/UserUnit {unit}>>"),
+        ]);
+        let c = Cancellation::default();
+        let pdf = Bootstrap::open(&source, &c, Limits::default()).unwrap();
+        assert_eq!(pdf.page_tree(&c).unwrap().page(0, &c), Err(Error::Invalid));
+    }
 }
 
 #[test]
