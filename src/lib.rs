@@ -1,6 +1,7 @@
 //! Hebi's cross-platform reader core.
 
 pub mod access;
+pub mod eink;
 pub mod epub;
 pub mod locator;
 pub mod navigation;
