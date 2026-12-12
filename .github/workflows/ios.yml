@@ -34,14 +34,16 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a") as env:
               print(f"SIMULATOR_ID={udid}", file=env)
           PY
-      - name: Install Rust simulator target and boot iPhone
+      - name: Start iPhone while building the host
+        run: xcrun simctl boot "$SIMULATOR_ID"
+      - name: Install Rust simulator target
         run: |
-          xcrun simctl boot "$SIMULATOR_ID"
           rustc -Vv
           rustup target add aarch64-apple-ios-sim
-          xcrun simctl bootstatus "$SIMULATOR_ID"
-      - name: Build UniFFI bindings and run ChapterTests
-        run: bash simulator.sh
+      - name: Generate Swift bindings and build Rust archive
+        run: bash simulator.sh build
+      - name: Run ChapterTests in Xcode
+        run: bash simulator.sh test
       - name: Verify all three acceptance tests passed
         run: |
           xcrun xcresulttool get test-results tests --path target/ios-results.*/ChapterTests.xcresult > target/tests.json

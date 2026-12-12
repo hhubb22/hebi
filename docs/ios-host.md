@@ -32,9 +32,15 @@ python abi_probe.py
 bash swift-abi.sh
 ~~~
 
-## 待验证的 iOS 路径
+## iOS 模拟器验收
 
-本次环境没有 Xcode 和 iOS 模拟器。Swift 编译器已完成 ChapterView 与 XCTest 的语法解析，尚未链接 UIKit、WebKit 或执行模拟器测试。WebKit 的自定义协议、隔离脚本环境、真实 DOM 几何、视图销毁和迟到回调仍需运行以下测试。仅使用公开离线示例，未接入受保护的 EPUB 或处理后台许可到期。
+Windows 和 Linux 上的 ABI 探针不覆盖 UIKit 和 WebKit。[iOS Simulator 工作流](../.github/workflows/ios.yml) 在 macOS 上选择可用的 iPhone，由 Xcode 启动并运行测试。验收时查看对应提交的 `ios-chapter-tests` 制品，其中的 `ChapterTests.xcresult` 可用 Xcode 打开。工作流从结果包导出 `tests.json`，逐项检查以下用例是否通过，日志和结果保留 14 天。
+
+- `testSchemeAndAnchor` 通过自定义协议加载章节，核对 DOM Range 文本、非空矩形和 2 × 2 RGBA 像素。
+- `testCloseWhileWorking` 检查关闭后 0.5 秒内没有迟到的显示回调，并确认视图已释放。
+- `testExplicitRelease` 检查单帧租借、关闭后拒绝读取和防止重复归还。
+
+仅使用公开离线示例，未接入受保护的 EPUB 或处理后台许可到期。
 
 在装有 Xcode 和 iOS 16 以上模拟器的 Mac 上进入 `hosts/ios`。用 `xcrun simctl list devices available` 选择已安装的模拟器，替换下方 UDID。Apple Silicon 使用 `aarch64-apple-ios-sim`，Intel 使用 `x86_64-apple-ios`。
 
