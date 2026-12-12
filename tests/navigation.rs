@@ -1,4 +1,4 @@
-use hebi::locator::{Anchor, Identity, Locator, PdfPoint, Revision};
+use hebi::locator::{Anchor, Identity, Locator, PdfPoint, Record, Revision};
 use hebi::navigation::{FrameId, View};
 use hebi::raster::{Format, Layout, Surface};
 use std::sync::Arc;
@@ -43,7 +43,11 @@ fn submit(view: &mut Reader, id: FrameId, color: u8) -> bool {
 
 fn visible(view: &Reader, number: u8) {
     let frame = view.displayed().unwrap();
-    assert_eq!(frame.position, page(number.into()));
+    let saved = frame.position.encode().unwrap();
+    let Record::V1(restored) = Locator::decode(&saved).unwrap() else {
+        panic!("expected a versioned locator")
+    };
+    assert_eq!(*restored, page(number.into()));
     assert_eq!(frame.pixels.bytes(), [number]);
     assert!(view.hit_geometry().unwrap().contains(&number.into()));
 }
