@@ -86,7 +86,7 @@ impl<'a> Cursor<'a> {
             Err(Error::Invalid)
         }
     }
-    fn value(&mut self, depth: u8) -> Result<&'a [u8]> {
+    pub(super) fn value(&mut self, depth: u8) -> Result<&'a [u8]> {
         if depth >= 32 {
             return Err(Error::Limit);
         }
