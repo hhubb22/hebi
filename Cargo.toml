@@ -10,3 +10,8 @@ flate2 = "1.1.11"
 miniz_oxide = "0.9"
 roxmltree = "0.21"
 unicode-normalization = "0.1.26"
+
+[[example]]
+name = "desktop_probe"
+path = "hosts/desktop/bridge.rs"
+crate-type = ["cdylib"]
