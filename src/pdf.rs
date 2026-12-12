@@ -1,6 +1,9 @@
 //! Bounded PDF bootstrap over one pinned source. No heuristic repair or decryption.
+mod pages;
 mod stream;
 mod syntax;
+
+pub use pages::{ObjectRef, Page, PageTree};
 
 use crate::source::{ByteSource, Cancellation, ReadError};
 use std::collections::{BTreeMap, BTreeSet};
