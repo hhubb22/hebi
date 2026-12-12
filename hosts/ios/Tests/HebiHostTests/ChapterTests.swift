@@ -5,8 +5,28 @@ import WebKit
 @MainActor
 private final class Loaded: NSObject, WKNavigationDelegate {
     let ready = XCTestExpectation(description: "scheme response loaded")
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    private(set) var outcome: Result<Void, Error>?
+
+    private func finish(_ result: Result<Void, Error>) {
+        guard outcome == nil else { return }
+        outcome = result
         ready.fulfill()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        finish(.success(()))
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finish(.failure(error))
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish(.failure(error))
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        finish(.failure(NSError(domain: WKErrorDomain, code: WKError.Code.webContentProcessTerminated.rawValue)))
     }
 }
 
@@ -18,7 +38,11 @@ final class ChapterTests: XCTestCase {
         let listener = Loaded()
         chapter.webView.navigationDelegate = listener
         chapter.load()
-        await fulfillment(of: [listener.ready], timeout: 10)
+        // Keep the weak navigation delegate alive and never query an unloaded DOM.
+        await fulfillment(of: [listener.ready], timeout: 60)
+        guard let outcome = listener.outcome else { return }
+        try outcome.get()
+        XCTAssertEqual(chapter.webView.url?.absoluteString, "hebi-reader://book/chapter.html")
         let rect = try await chapter.anchorRect()
         XCTAssertGreaterThan(rect.width, 0)
         XCTAssertGreaterThan(rect.height, 0)
