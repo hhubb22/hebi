@@ -1,0 +1,150 @@
+{
+  "revisions": {
+    "epub": "3a702f311aab5b22f31fbe47aea2b845cb009f08",
+    "pdf": "c20f2c17bfcc4baab7cfe62e70fae64caf14d5fa"
+  },
+  "cases": {
+    "rtl": {
+      "file": "pkg-spine-progression_rtl.epub",
+      "sourceSha256": "ede60c50d37a5336ff63d3772b89fe4334717bb328073e630c618df72016f553",
+      "actions": ["next", "next", "next", "toc:3"],
+      "screen": {"slotsLeftToRight": [4,3,2,1], "textAxis": "horizontal"},
+      "operation": {"pages": [1,2,3,4,3], "tocTarget": "EPUB/content_003.xhtml"},
+      "anchors": [
+        {"occurrence": 0, "start": [3,3,0,22], "end": [3,5,0,13], "text": "first.\nThe next page"},
+        {"occurrence": 1, "start": [3,3,0,22], "end": [3,3,0,28], "text": "second"},
+        {"occurrence": 2, "start": [3,3,0,22], "end": [3,3,0,27], "text": "third"},
+        {"occurrence": 3, "start": [3,3,0,22], "end": [3,3,0,26], "text": "last"},
+        {"occurrence": 3, "start": [3,5,0,58], "end": [3,5,0,70], "text": "proper order"}
+      ]
+    },
+    "writing": {
+      "file": "css-epub-writing-mode.epub",
+      "sourceSha256": "7b9cb08fe145821f7d3b0eef59652611abaf1c175112e0120ffc7b7e4c5ce4c4",
+      "actions": ["next", "next", "previous"],
+      "screen": {"lineDirections": ["horizontal-tb", "vertical-rl", "vertical-lr"]},
+      "operation": {"pages": [1,2,3,2]},
+      "anchors": [
+        {"occurrence": 0, "start": [3,5,0,3], "end": [3,5,0,12], "text": "これはテストです。"},
+        {"occurrence": 0, "start": [3,5,0,50], "end": [3,5,0,62], "text": "horizontally"},
+        {"occurrence": 1, "start": [3,3,0,79], "end": [3,3,0,89], "text": "right-hand"},
+        {"occurrence": 2, "start": [3,3,0,79], "end": [3,3,0,88], "text": "left-hand"}
+      ]
+    },
+    "orientation": {
+      "file": "css-epub-text-orientation.epub",
+      "sourceSha256": "f0da9db40c83e34504b5cd3d2c7967ab5cf4a868e7c5cb18fa8a3af8bc323b5c",
+      "actions": ["next", "select:each-column"],
+      "screen": {"columns": "vertical-rl", "glyphDegrees": [[0,90],[0,0],[90,90],[90,90]]},
+      "operation": {"selectedPairs": ["テT", "テT", "テT", "テT"]},
+      "anchors": [
+        {"occurrence": 1, "start": [3,5,0,6], "end": [3,5,0,7], "text": "テ"},
+        {"occurrence": 1, "start": [3,5,0,12], "end": [3,5,0,13], "text": "T"},
+        {"occurrence": 1, "start": [3,7,0,6], "end": [3,7,0,7], "text": "テ"},
+        {"occurrence": 1, "start": [3,7,0,12], "end": [3,7,0,13], "text": "T"},
+        {"occurrence": 1, "start": [3,9,0,6], "end": [3,9,0,7], "text": "テ"},
+        {"occurrence": 1, "start": [3,9,0,12], "end": [3,9,0,13], "text": "T"},
+        {"occurrence": 1, "start": [3,11,0,6], "end": [3,11,0,7], "text": "テ"},
+        {"occurrence": 1, "start": [3,11,0,12], "end": [3,11,0,13], "text": "T"}
+      ]
+    },
+    "font": {
+      "file": "cnt-css-fonts_ot.epub",
+      "sourceSha256": "bcb0cf727d877826ffd42a21bd42a86b8a007b9c3a3dcb299eee9a395b165bd2",
+      "actions": ["select:list-item"],
+      "screen": {"paintedFont": "EPUB/fonts/FrankyToys.otf", "outlines": "glyf"},
+      "operation": {"selected": "This should be an unusual font in OpenType format."},
+      "anchors": [
+        {"occurrence": 0, "start": [3,3,1,0,18], "end": [3,3,1,0,25], "text": "unusual"},
+        {"occurrence": 0, "start": [3,3,1,0,34], "end": [3,3,1,0,42], "text": "OpenType"},
+        {"occurrence": 0, "start": [3,3,1,0,43], "end": [3,3,1,0,50], "text": "format."}
+      ]
+    },
+    "simple": {
+      "file": "Simple PDF 2.0 file.pdf",
+      "sourceSha256": "296d2a0b2ce19b606f29265694f194a754fbc61783982b5b8d730e8637482236",
+      "actions": ["search:Hello World"],
+      "screen": {"line": [150,250,150,350], "dash": [4,6], "blueRect": [200,300,50,75], "grayCurve": true, "text": "Hello World"},
+      "operation": {"streams": [5,6], "selection": "Hello World"},
+      "anchors": [
+        {"page": 4, "stream": 6, "glyphs": [0,5], "origin": [100,100], "text": "Hello"},
+        {"page": 4, "stream": 6, "glyphs": [6,11], "origin": [154.672,100], "text": "World"}
+      ]
+    },
+    "offset": {
+      "file": "PDF 2.0 with offset start.pdf",
+      "sourceSha256": "a5b92313770f16ba1db649ccdc97d42f7744659c691897538734eebdc1bc9e9a",
+      "actions": ["search:PDF 2.0"],
+      "screen": {"text": "This is a PDF 2.0 document"},
+      "operation": {"physicalXref": 4904, "selection": "PDF 2.0"},
+      "anchors": [
+        {"page": 4, "stream": 6, "glyphs": [0,4], "origin": [100,100], "text": "This"},
+        {"page": 4, "stream": 6, "glyphs": [5,9], "origin": [152.008,100], "text": "is a"},
+        {"page": 4, "stream": 6, "glyphs": [10,13], "origin": [196.024,100], "text": "PDF"},
+        {"page": 4, "stream": 6, "glyphs": [14,17], "origin": [250.696,100], "text": "2.0"},
+        {"page": 4, "stream": 6, "glyphs": [18,26], "origin": [290.728,100], "text": "document"}
+      ]
+    },
+    "incremental": {
+      "file": "PDF 2.0 via incremental save.pdf",
+      "sourceSha256": "9b25d59d07034634a990e79db6ef82b9f86769d9b94d8d8635f20d06aaec9d18",
+      "actions": ["search:Have", "search:Need"],
+      "screen": {"text": "PDF 2.0 Words Have Spacing"},
+      "operation": {"version": "2.0", "streamOffset": 4876, "searchCounts": [1,0]},
+      "anchors": [
+        {"page": 4, "stream": 6, "glyphs": [0,3], "origin": [100,100], "text": "PDF"},
+        {"page": 4, "stream": 6, "glyphs": [4,7], "origin": [154.672,100], "text": "2.0"},
+        {"page": 4, "stream": 6, "glyphs": [8,13], "origin": [194.704,100], "text": "Words"},
+        {"page": 4, "stream": 6, "glyphs": [14,18], "origin": [270.712,100], "text": "Have"},
+        {"page": 4, "stream": 6, "glyphs": [19,26], "origin": [333.4,100], "text": "Spacing"}
+      ]
+    },
+    "annotation": {
+      "file": "PDF 2.0 UTF-8 string and annotation.pdf",
+      "sourceSha256": "f3a018213564a420db81062a0e584fbcc5f705e353ed477da43bab6222f137b6",
+      "actions": ["tap:250,218", "tap:99,218"],
+      "screen": {"appearance": 3, "rgb": [255,255,0], "rect": [100,200,400,236]},
+      "operation": {"popups": ["ไฮไลต์ข้อความ", null]},
+      "anchors": [
+        {"page": 5, "annotation": 2, "quad": [100,200,400,200,400,236,100,236], "text": "ไฮไลต์ข้อความ"}
+      ]
+    },
+    "utf8": {
+      "file": "pdf20-utf8-test.pdf",
+      "sourceSha256": "a7ca717ef062df0a65e58487d26358c81424b76084a2000ca1c74b9e5776b7a1",
+      "actions": ["toc:1", "toc:2", "toc:3", "inspect:figure"],
+      "screen": {"title": "表ポあA鷗ŒéＢ逍Üßªąñ丂㐀𠀀", "image": 19, "heading": "PDF 2.0 with UTF-8 test file"},
+      "operation": {"outlineTop": [769,717,736], "figureStructure": 24},
+      "anchors": [
+        {"page": 12, "outline": 9, "xyz": [69,769,0], "text": "PDF 2.0 with UTF-8 test file"},
+        {"page": 12, "outline": 10, "xyz": [69,717,0], "text": "\u202a\u202atest\u202a"},
+        {"page": 12, "outline": 11, "xyz": [69,736,0], "text": "🌈️\n"},
+        {"page": 12, "structure": 24, "mcid": 4, "bbox": [72,590,247.7,677.85], "text": "PDF Association logo with UTF-8 via ActualText", "alt": "PDF Association logo with UTF-8 AltText"},
+        {"page": 12, "stream": 15, "mcid": 0, "glyphs": [0,1], "origin": [72,742.66], "text": "P"},
+        {"page": 12, "stream": 15, "mcid": 1, "glyphs": [0,15], "origin": [72,722.38], "text": "Heading Level 2"},
+        {"page": 12, "stream": 15, "mcid": 2, "glyphs": [0,15], "origin": [72,704.26], "text": "Heading Level 3"}
+      ]
+    },
+    "mini": {
+      "file": "mini.epub",
+      "sourceSha256": "0040b35a6d6d79497814feb569551809d34fae8640a2c94d9d8eaaca876e8c55",
+      "actions": ["toc:1", "select:paragraph"],
+      "screen": {"text": "🌙 Blue moon.", "emphasis": "moon"},
+      "operation": {"tocTarget": "moon.xhtml", "selected": "🌙 Blue moon."},
+      "anchors": [
+        {"occurrence": 0, "start": [3,0,0,3], "end": [3,0,1,0,4], "text": "Blue moon"}
+      ]
+    },
+    "multipage": {
+      "file": "two-pages.pdf",
+      "sourceSha256": "21304011e6b6d06f69ae1f3a41b96e2f6edc7a5826afa34c6922cb6f8d666afc",
+      "actions": ["next", "previous"],
+      "screen": {"texts": ["First page", "Second page", "First page"]},
+      "operation": {"pageObjects": [3,4,3]},
+      "anchors": [
+        {"page": 3, "stream": 5, "glyphs": [0,10], "origin": [32,160], "text": "First page"},
+        {"page": 4, "stream": 6, "glyphs": [0,11], "origin": [32,160], "text": "Second page"}
+      ]
+    }
+  }
+}
