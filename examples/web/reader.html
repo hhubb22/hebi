@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>body { margin: 0; font: 16px/24px monospace; }</style>
+<article></article>
+<script>
+// Only this trusted adapter runs. Publication text is never parsed as markup.
+addEventListener("message", event => {
+  if (event.source !== parent || event.ports.length !== 1) return;
+  const port = event.ports[0];
+  const article = document.querySelector("article");
+  const nodes = new Map();
+  let scope;
+  port.onmessage = async ({ data }) => {
+    if (data.type === "open") {
+      scope = data.scope;
+      port.postMessage({ type: "read", scope, id: data.resource });
+    } else if (data.type === "content") {
+      const node = document.createTextNode(data.text);
+      article.replaceChildren(node);
+      nodes.clear();
+      nodes.set(data.path, node);
+      let isolated = false;
+      try { void parent.document; } catch (e) { isolated = e.name === "SecurityError"; }
+      port.postMessage({ type: "mounted", isolated, origin: self.origin });
+    } else if (data.type === "measure") {
+      const { path, start, end, occurrence, resource } = data.anchor;
+      const node = nodes.get(path);
+      if (!node || occurrence !== scope.occurrence || resource !== scope.resource ||
+          !Number.isInteger(start) || !Number.isInteger(end) ||
+          start < 0 || start >= end || end > node.length) {
+        port.postMessage({ type: "invalid" });
+        return;
+      }
+      // Cross-process frames can observe the resize after the message.
+      if (innerWidth !== data.width) {
+        await new Promise(resolve => {
+          const observer = new ResizeObserver(() => {
+            if (innerWidth === data.width) {
+              observer.disconnect();
+              resolve();
+            }
+          });
+          observer.observe(article);
+        });
+      }
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, end);
+      const rects = Array.from(range.getClientRects(), r => [r.x, r.y, r.width, r.height]);
+      port.postMessage({ type: "geometry", scope, layout: data.layout, rects, text: range.toString() });
+    }
+  };
+}, { once: true });
+</script>
