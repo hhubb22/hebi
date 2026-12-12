@@ -1,41 +1,54 @@
 # Hebi
 
-跨平台阅读器核心库。当前为 Rust 2024 单 crate，处于 M0 原型阶段。
+Hebi 是一个用 Rust 编写的 EPUB 和 PDF 阅读器核心库。它可以读出电子书的章节顺序和 PDF 页树，跟踪多个视图的阅读位置，并在画面显示后更新进度。应用负责提供文件、界面、存储和显示回执。
 
-## 本地开发
+| 需求 | 当前能力 |
+| --- | --- |
+| 读取 EPUB 3 | 打开容器，查询资源清单、阅读顺序和目录。章节排版由宿主提供。 |
+| 读取 PDF | 解析交叉引用、增量修订和页树，读取页面尺寸与旋转角度。暂不提供解密、整页成像或文件写回。 |
+| 保存阅读位置 | 编解码 EPUB 和 PDF 原生锚点，在宿主提供的候选中恢复位置。 |
+| 显示与刷新 | 处理连续翻页和迟到回执，绘制 RGBA8 或 Gray8 多边形，计算单色墨水屏的刷新区域。 |
 
-安装 rustup 和宿主链接器。Windows 使用 MSVC 工具链。仓库的
-[`rust-toolchain.toml`](rust-toolchain.toml) 固定 Rust 1.100.1、rustfmt、
-Clippy 和 `wasm32-unknown-unknown` 标准库。
+## 快速开始
 
-CI 使用 Rust 1.100.1 自带的 Cargo 1.100.1。本地也可以使用 huacnlee/cargo。
-若本地默认使用第三方 Cargo，可将下方命令中的 `cargo` 替换为
-`rustup run 1.100.1 cargo`，用与 CI 一致的版本复现检查。
-
-## 复现 CI
-
-在仓库根目录依次执行以下命令，任一步失败都需修复后重跑。
+安装 [Rust 工具链](CONTRIBUTING.md#本地开发)，在 Hebi 仓库根目录创建一个临时示例应用并添加本地依赖。已有 Rust 应用可直接在其目录执行 `cargo add --path <Hebi 仓库路径>`。
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo build --locked
-cargo test --locked
-cargo build --locked --lib --target wasm32-unknown-unknown
+cargo new --bin --edition 2024 --vcs none target/hebi-demo
+cargo add --manifest-path target/hebi-demo/Cargo.toml --path .
 ```
 
-[GitHub Actions](.github/workflows/ci.yml) 在 Windows 和 Linux 上分别执行以上检查。
-单元测试运行在宿主平台。WASM 检查只交叉编译库，浏览器运行验证由 PS-213 覆盖。
+将 `target/hebi-demo/src/main.rs` 替换为下方示例。这里用两个字母代表阅读位置，用整数代表像素和命中区域。提交画面后，视图会等待显示回执。
 
-## 多视图与墨水屏联合验证
+```rust
+use hebi::navigation::View;
 
-用 `cargo test --locked --test presentation` 运行[软件面板测试](tests/presentation.rs)。
-同一物理页上的不同锚点可以对应相同的像素。切换物理页、方向或缩放时，宿主应更新
-`Panel::queue` 的页面代次，强制全刷。
+fn main() {
+    let mut view = View::new(vec!["A", "B"]);
+    let id = view.request().unwrap();
+    assert!(view.submit(id, 255_u8, 0_usize));
+    assert!(view.displayed().is_none());
 
-- 每个面板只保留一笔在途提交。用设备回执调用 `Panel::confirm`，只有返回帧编号时
-  才交给 `View::confirm`。若面板实际显示了已过时的帧，保留原阅读进度并调用
-  `suspend_hits`，直到新目标确认。重复或无关的回执直接忽略。
-- `NoUpdate` 表示面板已显示相同像素。仍须确认对应的视图帧，以便切换命中几何和阅读位置。
-- 在途刷新超时后暂停命中。宿主排空或重置设备后再调用 `resynchronized`，
-  等全刷确认后恢复命中。测试仅模拟软件像素与确认时序，未测量真机波形、残影或功耗。
+    assert!(view.confirm(id));
+    println!("displayed={}", view.displayed().unwrap().position);
+}
+```
+
+在仓库根目录运行示例，最后一行应为 `displayed=A`。
+
+```sh
+cargo run --manifest-path target/hebi-demo/Cargo.toml
+```
+
+要打开真实文件，请看[读取一本书的结构](docs/core.md#读取一本书的结构)。
+
+## 按任务查阅
+
+| 想做什么 | 文档 |
+| --- | --- |
+| 接入解析器、保存和恢复位置 | [核心库接入](docs/core.md) · [格式支持与读取限制](docs/architecture-reference.md) |
+| 处理连续翻页、命中测试和刷新超时 | [多视图导航与帧提交](docs/navigation.md) · [墨水屏刷新](docs/eink.md) |
+| 准备像素缓冲或绘制多边形 | [CPU 参考绘制](docs/cpu-raster.md) |
+| 运行宿主示例 | [Web](docs/web-host.md) · [Windows 桌面](docs/desktop-host.md) · [iOS](docs/ios-host.md) |
+| 了解会话、视图与宿主的职责 | [架构设计](docs/architecture.md) |
+| 从源码构建、运行测试或修改文档 | [贡献指南](CONTRIBUTING.md) |

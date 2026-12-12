@@ -1,270 +1,93 @@
-# Hebi 格式要求、验收基线与证据
-
-随 [架构设计](architecture.md) 维护。沿用 v2 的章节编号，方便追溯已有引用。第 7 节规定各能力的处理要求，其中类型与模块名仅作示意。并发、提交顺序和接口边界以主文为准。
-
-| 约定 | 含义 |
-|---|---|
-| 证据约定 | **已验证**指仓库内规范正文、书签或样例所支持的事实，文中注明证据类型。**设计**指 Hebi 的实现约束与验收门槛。**待核验**指缺少对应原文、夹具、宿主能力验证或产品参数的事项。 |
-| 强度约定 | **MUST / SHOULD / MAY** 保持 EPUB 规范措辞及条件；**SHALL / SHOULD / MAY** 保持 ISO 义务。在冻结决策、契约与里程碑中，「必须」表示 Hebi 产品约束，适用阶段以 M0–M3 为准。 |
-| 定位约定 | EPUB、CLReq、UAX #14 的 `#id` 在本地归一化文件中按 `[#id]` 搜索；Microsoft Typography 用 PDF 文件页。ISO 页码依次为「印刷页 / 从 1 起算的 PDF 文件页」，并附节号或表号。书签证据只支持定位，ISO 版本之间按标题与内容对照。EPUB 样例以用例 ID、文件和行号定位，PDF 样例以文件名、对象号和偏移定位。 |
-
-<a id="normative"></a>
-
-## 2. 规范义务与语义边界矩阵
-
-### EPUB、流式排版与 FXL
-
-| 语义 | 已验证的 EPUB 3.3 义务和条件 | 设计边界 |
-|---|---|---|
-| 封装和发现 | 容器须有 `META-INF/container.xml`。阅读系统 **MUST** 支持指定 ZIP64 版本并将 ZIP 加密视为错误。OCF ZIP **MUST** 只用存储或 Deflate，**MAY** 使用指定 ZIP64 扩展，**SHOULD** 仅按需要使用；ZIP 加密 **MUST NOT**。创作者 **MUST** 将未压缩、未加密的 `mimetype` 放首位。OPF `package@version` **MUST** 为 `3.0`。阅读系统默认 **MUST** 用首个 rootfile，具备选择机制时 **MAY** 选其他。［`epub-33 #sec-container-metainf-container.xml, #confreq-zip-comp, #confreq-zip-64, #confreq-zip-enc, #sec-zip-container-mime, #attrdef-package-version`；`epub-rs-33 #container-default-rendition, #confreq-zip-64, #confreq-zip-enc`］ | 共享字节源、预算、资源句柄。EPUB 独占 ZIP、资源 URL、rootfile、OPF、manifest、导航和回退链。 |
-| 阅读顺序 | 阅读系统 **MUST** 渲染 spine 定义的顺序。默认遍历 **MAY** 跳过非线性项，激活该项链接时 **MUST** 渲染目标或指定 fallback。线性重复引用 **MUST NOT** 跳过、UI **MUST** 区分，普通超链接命中时 **MUST** 指向线性顺序中的第一次出现。缺省 PPD **MUST** 视为 `default`，此时系统可选方向；显式方向时 **MUST** 忽略预分页 XHTML 推导出的方向。作者可用 CSS 改变局部书写方式（**MAY**）。［`epub-rs-33 #confreq-rs-spine-order, #confreq-rs-spine-nonlinear-activation, #confreq-rs-pkg-duplicate-item-rendering, #confreq-rs-pkg-duplicate-item-ui, #confreq-rs-pkg-duplicate-item-hyperlink, #confreq-rs-spine-progression-default, #confreq-rs-spine-progression-pre-paginated`；`epub-33 #attrdef-spine-page-progression-direction`］ | `SpineOccurrenceId` 与资源 ID 分开。连续阅读与跳转各有解析规则。 |
-| 流式和 FXL | 无全局声明时 **MUST** 用 reflowable，该模式 **MAY** 动态分页。FXL **MUST** 每 itemref 一页，合成跨页相邻槽 **MUST NOT** 有间隙。XHTML **MUST** 由 viewport 建 ICB 并裁剪；SVG **MUST** 按 SVG 对应规则建 ICB。左右槽位只在合成跨页时适用，单项条款写 **SHOULD** 对应左/右，后续 **MUST** 遵守两类 spine 项的槽位要求、且 **MUST** 优先于 CSS `page-break-before`。默认 spread 为 auto，可按显示面积策略启用；`none` **MUST NOT** 合成。［`epub-rs-33 #layout-default, #def-layout-reflowable, #def-layout-pre-paginated, #layout-pre-paginated, #confreq-fxl-rs-xhtml-icb-def, #confreq-fxl-rs-xhtml-icb, #confreq-fxl-rs-svg, #page-spread-left, #page-spread-right, #page-break-precedence, #page-spread-flow, #fxl-spread-default, #def-spread-auto, #def-spread-none`］ | 流式生成随布局变化的片段，FXL 先用文档设计空间布局再缩放；合成器决定槽位，空槽无需内容锚点。 |
-| CSS、字体、SVG、MathML | 有 viewport **MUST** 用 CSS 视觉渲染 XHTML；CSS 正式定义和声明于 `@font-face` 的 TrueType/OpenType/WOFF/WOFF2 **MUST** 支持；前缀属性 **SHOULD** 支持。独立/嵌入 SVG **MUST** 处理，有 viewport **MUST** 视觉支持 SVG CSS，SVG 属性索引 **SHOULD** 支持；对按引用嵌入 **MUST NOT** 应用外层 CSS，对内联包含 **MUST** 应用相应 CSS。Presentation MathML **MUST** 能处理，有 viewport **MUST** 可视渲染；`annotation-xml` 内 Content MathML **MAY** 渲染。脚本整体 **SHOULD** 支持，各场景另有条件。［`epub-rs-33 #confreq-rs-epub3-css, #confreq-css-rs-support, #confreq-css-rs-fonts, #confreq-css-rs-prefixed, #confreq-svg-rs-behavior, #confreq-svg-rs-css, #confreq-svg-rs-css-properties, #confreq-svg-rs-css-embed-ref, #confreq-svg-rs-css-embed-inc, #confreq-mathml-rs-behavior, #confreq-mathml-rs-render, #confreq-mathml-rs-anno, #confreq-rs-scripted`］ | EPUB 独占 DOM/CSS、嵌入作用域和排版语义；共享字体、几何及绘制原语可供自研后端使用。 |
-
-### PDF 固定页面和共享能力
-
-| 语义 | 已验证事实 | 设计边界 |
-|---|---|---|
-| PDF 1.7/2.0 页、版本、修订 | EC3 阅读器 **SHALL** 接受列出的文件头，包括 1.7 和 2.0，偏移 **SHALL** 基于 `%PDF-` 的百分号。增量写入 **SHALL** 追加并保留原字节，新增 trailer **SHALL** 指向上一节，读取 **SHALL** 取对象的最新版本。Catalog `/Version` 可声明较晚版本（写入 **MAY**，从 1.4 起）。它缺失或早于文件头时，以文件头为准。页树、页面资源和内容流运算定义页面，坐标空间有自己的变换规则。［EC3 §7.5.2 54–55/69–70，§7.5.6 60/75，§7.7.2 表29 99/114，§7.7.3.3 104–107/119–122，§7.8.2 110/125，§8.3.2 节首 149/164］ | PDF 独占对象/xref/修订、页树和资源、内容流解释、裁剪/旋转/页面坐标。两种固定页面可以复用视口合成，PDF 按自身几何绘制。 |
-| PDF 色彩 | 页级 `/OutputIntents` 是 2.0 的可选字段。输出意图可忽略；选择尊重时，有相应页级意图 **SHALL** 使用页级值。该 ICC 信息 **SHOULD** 补充源 ICCBased 或默认色彩空间；可用来转换至目标。BPC 的 `ON` 在适用转换中 **SHALL** 按 ISO 18619，`OFF` **SHALL NOT** 执行，缺省/`Default` 交给处理器，绝对色度意图 **SHALL** 视为 OFF。［EC3 §7.7.3.3 107/122，§14.11.5 820–824/835–839，§8.6.5.9 198/213］ | PDF 决定图形状态、源空间、意图与 BPC 的语义，色彩引擎执行转换。共享绘制层可携带色空间、资源与已解析的颜色转换计划。 |
-| PDF 结构、批注与文字 | 逻辑结构与可见内容分开，对存在的逻辑结构 **SHALL** 采用层级并关联可见内容；未标记文件无该锚。文本标记批注 QuadPoints 为默认用户空间的四边形，顶点 **SHALL** 按逆时针次序。人类可读的 PDF text string 有 PDFDocEncoding、UTF‑16BE（前缀 **SHALL** 为 `FE FF`）、2.0 UTF‑8（前缀 **SHALL** 为 `EF BB BF`），处理 Unicode 的阅读器 **SHALL** 支持补充字符。大纲项 `/Title` 必需，`/Info /Title` 与批注 `/Contents` 适用文本字符串类型。［EC3 §14.7.1–2 722–723/737–738，§12.5.6.10 表182 492–493/507–508，§7.9.2.2 116–117/131–132，表151 445/460，§12.5.2 467/482，§14.3.3 716/731］ | 共享目录、标注和搜索服务的接口。PDF 保留原生目标、四边形、结构关联与原字节，页面文字另用 PDF 字体编码、ToUnicode 和替换文本路径。 |
-| PDF 版本证据范围 | 2008/EC3 书签可对照文件头 47/69、增量更新 52/75、批注字典 390/482、逻辑结构 564/737、输出意图 641/835（均为各版文件页）；BPC §8.6.5.9 只有 EC3 对应书签。Catalog 页 79/112 与正文具体字段 EC3 文件页 114 是不同定位。［`pdf-section-crosswalk [SECTION: 7.5.2], [SECTION: 7.5.6], [SECTION: 7.7.2], [SECTION: 12.5.2], [SECTION: 14.7], [SECTION: 14.11.5], [SECTION: 8.6.5.9]`］ | 按版本建立能力矩阵。2008 版义务需对应正文证实。 |
-
-**可共享的文字排版服务。** UAX #14 提供断行机会，选定实际断点要考虑可用尺寸与塑形后的字宽。声明 UAX14-C1 时须保留 §6.1 的断行和禁止位置并披露 §6.2 定制；C2 要披露高层覆盖并记录偏离 §6.1 的行为。CLReq 的行首行尾禁则和点号悬挂是地区和体例策略。OpenType `cmap` 映射默认字形，GSUB/GPOS/GDEF 提供替换、定位和布局信息，`fvar` 支持可变轴，`vmtx`/`VORG` 和竖排 feature 提供垂直度量、字形与起点。设计上，自研 EPUB 排版消费这些共享服务；WebView 通过一致性用例验证其等效行为；PDF 已定位的字形沿用页面坐标，字体外形解析可复用，塑形用于 UI/批注或生成新内容。［`uax14 #Scope, #UAX14-C1, #UAX14-C2, #BreakingRules, #TailorableBreakingRules`；`clreq #x6-1-1-prohibition-rules-for-line-start-and-line-end, #x6-1-3-hanging-punctuation-at-line-end`；`microsoft-typography` PDF 页 1146、1415、1555–1556、1570–1571、1600–1601、1667–1668、1970、1973、2126］
-
-**方向解耦。** 设计分别持有 `SpineOrder`、全局 `PageProgression`（布局/槽位的方向规则）、每块计算后的 `WritingMode`、每 run 的 `TextOrientation`（字体、字符朝向、旋转），以及宿主 `Input → Next/Previous` 映射。CSS `direction` 与段内双向算法也保留各自作用域。PDF `/ViewerPreferences /Direction` 可给宿主跨页相对摆放提示，页码和页面内容保持原样。CLReq 描述页面从右向左配置、翻页动作从左向右；RTL 样例末页只写了移动方向，动作主体仍未确定。验收分别记录 spine 顺序、槽位置、行列轴、字形朝向、操作映射。［`knowledge/wiki/escalations.md`；`epub-33 #sec-css-prefixed-writing-modes-writing-mode, #sec-css-prefixed-writing-modes-text-orientation`；`clreq #id60`；EC3 §12.2 438/453；RTL 原始 `content_004.xhtml:7–8`］
-
-### 高级能力的规范依据
-
-| 主题 | 已验证的本地正文事实 | 对 Hebi 的约束 |
-|---|---|---|
-| EPUB 脚本环境 | 出版内容 **MAY** 包含脚本。阅读系统总体 **SHOULD** 支持脚本，包括指定条件下的流式容器内、FXL spine 级及滚动流式 spine 级。若支持流式 spine 级脚本，**MUST** 支持 `scrolled-doc`，**SHOULD** 支持 `scrolled-continuous`。其他场景 **MAY**。支持脚本时，出版物的 spine 级脚本 **MUST** 在同一用户特定出版物实例中共享唯一 origin；容器内脚本 **MUST NOT** 修改宿主及出版物其他内容 DOM 或容器尺寸。可限制网络和存储（**MAY**）。缺少脚本支持时，阅读系统 **MUST** 处理作者所提供的 fallback，规范允许作者用内在或 manifest fallback（**MAY**）。［`epub-33 #sec-scripted-support, #sec-scripted-context, #confreq-cd-scripted-container, #confreq-cd-scripted-spine, #confreq-cd-scripted-fallback`；`epub-rs-33 #sec-scripted-content, #confreq-rs-scripted-origin-shared, #confreq-rs-scripted-origin-user, #confreq-rs-scripted-container-dom, #confreq-rs-scripted-container-size, #confreq-rs-scripted-flow-scrolled, #confreq-rs-scripted-flbk, #confreq-rs-scripted-storage-block`］ | 发布版必须交付经过验收的脚本路径。按执行上下文分别声明能力，在受限端完整执行 fallback 规则。 |
-| `epubReadingSystem` | 脚本支持条件下，阅读系统 **MUST** 扩展 navigator；所有加载的脚本内容文档及嵌套容器上下文 **MUST** 得到该对象，最迟在 `DOMContentLoaded`。附录 B 的 Window WebIDL 声明只读、SameObject；标准特征（dom-manipulation、layout-changes、touch-events、mouse-events、keyboard-events、spine-scripting）**MUST** 识别并返回布尔值，支持的标准无版本特征 **MUST** 忽略传入版本。DOM/layout 两特征仅用于 spine 级，容器内仍须执行隔离；附录未要求 WorkerNavigator，name/version/layoutStyle 已废弃。附录 B.4.1.1 描述未知特征为 undefined，而 WebIDL 声明返回 boolean，待对照互操作测试。［`epub-rs-33 #confreq-rs-scripted-readingsystem-object, #b-1-interface-definition, #scripting-req-readingsystem, #b-3-properties, #b-4-1-1-description, #scripting-req-readingsystem-features, #feature-dom-manipulation, #feature-layout-changes, #feature-spine-scripting`］ | 文档启动前注入受控对象。固定对象身份，标准项按当前执行上下文如实报告，未知值通过夹具确定。 |
-| OCF 加密 | 有资源加密时创建者 **MUST** 提供 `META-INF/encryption.xml`。该文件、`mimetype`、`container.xml`、标准保留文件和包文档在禁止加密清单内，资源以整个成员加密；密文 ZIP 条目 **SHOULD** 存储。加密前压缩时创建者 **SHOULD** 提供 Compression/OriginalLength，未预压缩时 **MAY** 提供。［`epub-33 #sec-container-metainf-encryption.xml, #encryption-restrictions, #elemdef-enc-Compression, #confreq-zip-enc`］ | OCF 解析保护清单，授权层按资源交付内容；实现先识别正确算法，再处理 ZIP 层与加密内层各自的压缩。 |
-| EPUB 字体混淆 | IDPF 方案从包唯一标识移除 XML 空白（U+0020、U+0009、U+000D、U+000A）、取得 UTF‑8 SHA‑1，以该值处理头部最多 1040 字节，创建者 **MUST** 在 ZIP 压缩前执行，并以 `http://www.idpf.org/2008/embedding`、字体 `CipherReference` 登记；阅读系统 **SHOULD** 支持去混淆。两份本地 `ocf-font_obfuscation` 夹具原始 XML 都用此 URI。Adobe 兼容变体的算法、URI 和有效夹具尚无本地权威证据。［`epub-33 #obfus-keygen, #obfus-key-unique-id, #obfus-algorithm, #obfus-specifying`；`epub-rs-33 #confreq-ocf-fobfus`；两个夹具 `META-INF/encryption.xml:3–8`］ | IDPF 字体解混淆与 DRM 分开，Adobe 为独立旧版处理器，待一手证据及向量齐备后启用。LCP 的合规条件另按对应规范及授权校验。 |
-| PDF 加密/权限 | xref 流及字典字符串 **SHALL NOT** 加密或指定 Crypt filter。显式 `Crypt` **SHALL** 为 Filter 首项；访问前 **SHALL** 获授权。Standard Handler 区分 owner/user，`/P` 权限依 `/R`，阅读器 **SHALL** 执行权限。表 22 对辅助技术有独立 **SHOULD** 条件。PDF 2.0 禁用 R=5 旧专有扩展值，R=6 含 `Perms`（表 21）；旧算法按版本和合规配置处理。［EC3 §7.4.10 52–53/67–68，§7.5.8.2 66/81，§7.6.2 表20 71–74/86–89，§7.6.4.1–2、表21–22 76–79/91–94，§7.6.4.4.12 86/101，§7.6.5 节首 86/101，§7.6.6 90–94/105–109］ | 权限从源修订解析，经授权层统一执行。旧版 PDF 1.7 的节号须用 2008 书签独立定位（Standard Handler 文件页 66、Crypt filters 文件页 75），正文待补。 |
-| PDF 签名 | 签名字节范围由 `ByteRange` 描述；追加保留原签名字节，DocMDP 对修改许可单独判断，验证 **SHALL** 先查摘要再核对许可；FieldMDP 保护指定字段。［EC3 §12.8.1 567–569/582–584，§12.8.2.2–4 573–577/588–592，表257 574/589］ | 将字节完整性、签名有效性、修订变化及写权限分开建模和展示。 |
-| ICC 与透明度 | ICCBased 使用 ICC profile，N **SHALL** 匹配 profile 通道；PDF 2.0 阅读器 **SHALL** 支持 ICC.1:2010，来自对应 PDF 版本的受支持配置须正确使用。规范规定不支持更晚 ICC 版本时的 alternate 处理。透明组内和组进入父层的色彩变换须按绘制或 Do 时生效的渲染意图；BPC 与其他转换可能在最终输出之前发生。［EC3 §8.6.5.5 表65–67 191–193/206–208，§11.7.5.3 435–436/450–451，§8.6.5.9 198/213，§14.11.5 820–824/835–839］ | ICC v2/v4 和 BPC 是独立可测的纯 Rust 管线，规范容许的 alternate 记录降级来源。OCR 的模型、锚点和置信度是架构设计；PDF §9.10、§14.7 提供原生文本和结构语义。 |
-
-<a id="evidence"></a>
-
-## 3. 上游实现报告与统计口径
-
-**已验证事实。** 指定的根 `reports/*.json` 实际有 18 份实现报告。另 18 份在 `epub33/reports/*.json`，同目录另有一个报告模板，排除后共 36 份。以 `knowledge/runs/expansion-01/epub-cases.json` 的 family 和精确 ID 联结。209 个条目排除 3 个模板，余 206 项（标为 3.3 的 186 项、3.4 的 20 项）。每格顺序为 **通过 / 失败 / 显式 n/a / 显式 null / 缺键**。样本单位是「报告 × 用例」，允许同一产品在两个快照重复。精确联结排除根目录 3 个、旧目录 56 个目录外报告结果，旧测试键保留为版本差异。［`epub-cases.json`、`epub-report-catalog.txt [REPORT: …]`、`knowledge/data_room/raw/epub/epub-tests/{reports,epub33/reports}/*.json`，上游提交 `3a702f311aab5b22f31fbe47aea2b845cb009f08`］
-
-| family | 用例数 | reports 18 | epub33/reports 18 | 合计 36 |
-|---|---:|---|---|---|
-| CSS | 10 | 55/87/1/27/10 | 58/95/0/27/0 | 113/182/1/54/10 |
-| Container | 16 | 166/47/12/40/23 | 172/59/6/40/11 | 338/106/18/80/34 |
-| Content document | 11 | 122/26/7/10/33 | 84/29/3/10/72 | 206/55/10/20/105 |
-| Layout | 58 | 263/138/48/89/506 | 256/96/10/119/563 | 519/234/58/208/1069 |
-| Navigation | 9 | 90/12/3/12/45 | 75/6/6/13/62 | 165/18/9/25/107 |
-| Package document | 31 | 232/137/35/112/42 | 231/129/43/143/12 | 463/266/78/255/54 |
-| Publication | 24 | 195/82/15/88/52 | 189/71/21/97/54 | 384/153/36/185/106 |
-| fxl | 6 | 1/1/4/0/102 | 41/25/6/30/6 | 42/26/10/30/108 |
-| mol | 21 | 100/48/113/50/67 | 89/70/71/82/66 | 189/118/184/132/133 |
-| pss | 2 | 8/13/3/10/2 | 6/18/2/10/0 | 14/31/5/20/2 |
-| scr | 16 | 103/68/25/56/36 | 98/90/10/65/25 | 201/158/35/121/61 |
-| sec | 2 | 4/12/2/0/18 | 4/12/0/0/20 | 8/24/2/0/38 |
-| 全部 | 206 | 1339/671/268/494/936 | 1303/700/178/636/891 | 2642/1371/446/1130/1827 |
-
-| 重点用例 | reports 18 | epub33/reports 18 | 合计 36 |
-|---|---|---|---|
-| pkg-spine-progression_rtl | 9/5/0/3/1 | 9/5/0/4/0 | 18/10/0/7/1 |
-| css-epub-writing-mode | 12/2/0/3/1 | 14/1/0/3/0 | 26/3/0/6/1 |
-| css-epub-text-orientation | 14/1/0/2/1 | 14/2/0/2/0 | 28/3/0/4/1 |
-| lay-fxl-page-spread-right | 0/0/1/0/17 | 8/4/1/5/0 | 8/4/2/5/17 |
-| cnt-css-fonts_ot | 16/1/1/0/0 | 0/0/0/0/18 | 16/1/1/0/18 |
-| cnt-mathml-support | 13/2/1/1/1 | 14/3/0/1/0 | 27/5/1/2/1 |
-| cnt-svg-css | 6/9/1/1/1 | 5/11/1/1/0 | 11/20/2/2/1 |
-
-新版根目录中，改名后的 `lay-pp-page-spread-right` 为 7/4/2/4/1，原键缺失主要来自版本差异。旧目录报告的 `cnt-css-fonts` 为 12/4/0/2/0，无法单独推出 OTF 结果。36 份报告按用例所标版本切分为 3.3 的 2521/1294/438/1130/1313、3.4 的 121/77/8/0/514。报告覆盖与样本相关性制约跨后端的归因。［原始 `history/epub3.3_to_epub3.4_mapping.csv:49`、`history/test-version-mapping.json:926–943`］
-
-从仓库根目录运行下列 Python 3 脚本可复现统计。
-
-```python
-from collections import Counter
-from pathlib import Path
-import json
-
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
-
-root = Path("knowledge/data_room/raw/epub/epub-tests")
-cases = {c["id"]: c for c in read(Path(
-    "knowledge/runs/expansion-01/epub-cases.json"))["cases"] if not c["template"]}
-cohorts = [[read(p)["tests"] for p in sorted((root / d).glob("*.json"))
-            if "template" not in p.stem] for d in ("reports", "epub33/reports")]
-states = (True, False, "n/a", None, "missing")
-families = sorted({c["family"] for c in cases.values()})
-groups = {family: [k for k, c in cases.items() if c["family"] == family]
-          for family in families}
-groups["Total"] = list(cases)
-for version in ("3.3", "3.4"):
-    groups[version] = [k for k, c in cases.items() if c["versions"] == [version]]
-for fixture in (
-    "pkg-spine-progression_rtl", "css-epub-writing-mode", "css-epub-text-orientation",
-    "lay-fxl-page-spread-right", "cnt-css-fonts_ot", "cnt-mathml-support", "cnt-svg-css",
-    "lay-pp-page-spread-right", "cnt-css-fonts",
-):
-    groups[fixture] = [fixture]
-for label, cohort in zip(("reports", "epub33/reports", "total"),
-                         (*cohorts, cohorts[0] + cohorts[1])):
-    print(label, len(cohort))
-    unmatched = sum(len(set(r) - cases.keys()) for r in cohort)
-    print("unmatched", unmatched)
-    for group, ids in groups.items():
-        counts = Counter(r.get(k, "missing") for r in cohort for k in ids)
-        print(group, *(counts[state] for state in states))
-```
+# EPUB 与 PDF 格式支持和读取限制
 
-<a id="designs"></a>
+本页说明 Hebi 解析器接受的输入、返回的结构和默认限额。打开成功只说明已读取所需结构。按需加载的目录、成员或页面仍可能在访问时失败。
 
-## 7. 专项设计
+[EPUB 容器与出版物](#epub) · [PDF 引导与页树](#pdf) · [读取上限](#limits) · [错误处理](#errors)
 
-### 7.1 墨水屏渲染契约
+<a id="epub"></a>
 
-**设计。** 宿主上报分辨率、旋转、刷新矩形对齐、支持的波形、灰阶、帧率和内存预算。墨水屏 `ViewSession` 只提交离散页，禁平滑滚动和翻页动画。流式 EPUB 随 viewport 与字体配置重新分页，FXL 与 PDF 使用原页面几何缩放或分窗离散阅读。逻辑 Next/Previous 和物理手势按第 2 节解耦。
+## EPUB 3
 
-- `RasterSpec` 包含像素格式、目标曲线和抖动策略。在完成颜色管理、透明合成和介质模拟后，映射到 `Gray8` 或 `Mono1Dithered`。1-bit 按设备画布坐标稳定抖动，声明 bit 顺序、stride 和极性。拼接局刷后的像素应与同页全刷一致。
-- `DirtyRects` 以设备像素半开区间表示。根据上一设备确认的 generation 比较并对齐、合并区域。局部高亮、选区及脚本变化使用局刷；首帧、跨页、旋转、缩放、色彩切换或面积、矩形数、残影预算超限提示全刷。无变化输出 `NoUpdate`。宿主按波形、温度、面板忙碌和反馈最终选择；局刷余量只按已确认更新消耗。
-- 可见瓦片优先，预取下一页的小量元数据和可回收资源。翻页取消旧 generation，合并高频布局/脚本 invalidation，OCR 和预取共同遵守前台 CPU 和像素预算。
-- 无 WebView 或受限 WebView 时协商 `hebi-layout-native`，先实现横竖排、离散分页、嵌入字体和基本 FXL。遇到暂未支持的复杂 CSS/SVG/MathML 或脚本，使用授权宿主的快照（可用时）或出版物 fallback，明确返回缺失能力。WebView 的局刷需要像素和刷新矩形的可靠采集；无法验证时提交全刷。PDF 保留纯 Rust 软件路径。
+### 容器与成员
 
-### 7.2 DRM、安全边界和增量写回
+[`Container::open`](../src/epub.rs) 从文件尾部读取 ZIP 中央目录，检查条目边界和 OCF 标识。支持单卷 ZIP、ZIP64、未压缩成员和 Deflate 压缩成员。文件开头必须是未压缩的 `mimetype`，内容恰为 `application/epub+zip`。容器中还须有 `META-INF/container.xml`。
 
-**设计。** `ByteSource → 文件引导元数据 → Protection / Grant → 授权的资源或对象源 → 解析器和输出`。OCF 中央目录/OPF 与 PDF trailer/xref/Encrypt 先以公开、限量模式解析，再由保护层颁发短期 `AccessLease`。错误区分 `Locked`、`Denied`、`Expired`、`UnsupportedScheme` 和 `Corrupt`。锁定时保留许可的用户数据，通过宿主发起解锁。
+`paths()` 列出容器路径。`read(path, cancel)` 按需检查本地头、数据边界、输出长度和 CRC。压缩成员从压缩数据起点解码，不能把解压后的偏移直接传给底层字节源。
 
-| 边界 | 设计约束 |
-|---|---|
-| EPUB | 解析 `encryption.xml` 并归一化资源 URI。外层 ZIP 解包 → provider 验证授权及解密 → 按 Compression 元数据处理加密前压缩并校验 OriginalLength。IDPF 字体去混淆走独立预处理，Adobe 是独立兼容能力。LCP provider 接入许可签名/状态、凭据与授权区域，续期只由获授权的宿主发起。自定义 DRM 接同一租约和输出契约。 |
-| PDF | Standard Handler 纯 Rust 按 `V/R/CF` 判权和解密，含适用旧版 RC4/AES 与 R6 权限校验。Public-key handler 利用宿主密钥引用完成认证，PDF 内容算法留在 Rust。分派 `StrF/StmF/EFF`、显式首项 `Crypt`、`Identity` 和 `EncryptMetadata`；加密对象流解一次，流内字符串采用该上下文。xref、trailer ID、Encrypt 字节和签名 Contents 按 EC3 对应例外处理。旧专有 R5 仅进入待验证兼容配置。 |
-| 权限 | 按认证身份、有效版本和 `/P` 位生成权限，再与许可证和宿主约束求交。分别检查 Render、Copy/Extract、AssistiveAccess、Search、OCR、Print、Edit/Annotate 与 Export/Capture。搜索、OCR、摘要、剪贴板、sidecar 引用和 FFI 结果按同样策略；只允许检索时，可只在授权域返回位置。用户输入的批注独立保留，源内容引用受提取权限裁剪。 |
-| 密钥与持久化 | 密钥及受保护字节仅在授权域流转，限制复制、调试输出和寿命。释放、取消、认证失败或撤权时清零可控内存。跨平台的 JS、系统图形和 OCR 边界只交付最小必须数据，不能证明清零或存储隔离时明确限制支持范围。禁止受保护内容明文写入磁盘、临时目录、崩溃转储/日志、索引与 Service Worker CacheStorage；授权缓存持久化需以宿主密钥加密，隔离用户、文档修订和授权域。Web 资源使用 no-store、短租约及 URL 回收。 |
-| 不受信任内容 | 容器路径保持在包根，XML 禁外部实体和 DTD。对象数、递归、尾部扫描、图像、字体、ICC、压缩膨胀和执行配额独立限量。PDF Actions/附件仅经许可的宿主 UI，PDF JavaScript 与 EPUB 已批准的脚本路径隔离。 |
+| 输入 | 解释方式 |
+| --- | --- |
+| OCF 成员名 | 使用区分大小写的 UTF-8 路径，以 `/` 分隔。查找时保留原名，检测重复时做 Unicode 规范化和大小写折叠。 |
+| `rootfile` 的 `full-path` | 直接使用容器内成员名。选择第一个 `rootfile`，媒体类型须为 `application/oebps-package+xml`。 |
+| 清单中的 `href` | 相对 OPF 路径解析，按段解码一次。拒绝越过容器根目录、编码后的路径分隔符、查询参数和外部地址。 |
+| 目录链接 | 相对导航文档解析，分开处理片段标识符。目标必须能对应到 spine 中的出现项。 |
 
-**M1 sidecar。** 保存用户输入、定位、修订和同步版本。写副本和修改源分别判权。保留原始坐标、锚点和未修改内容的处理状态。
+### 阅读顺序与目录
 
-**M2–M3 原生写回。** `plan_append` 确认待变更对象、基线 xref/源 hash 或 ETag、授权及源加密要求，构造有界追加段，保留原始字节并连接 `/Prev`，需要时用追加 Catalog 升级 `/Version`。先验证原 ByteRange 摘要与信任状态，再按 DocMDP/FieldMDP 检查所有相关修订差异。保存签名原字节和保留对新修订的认可分别判断。签名/权限无法确认或会造成未授权改动时保留 sidecar。宿主用写锁或条件写再次核对基线；不可原子持久化的介质使用新文件或等价事务。取消、崩溃和部分写入后可恢复上个合法修订。在私有暂存区重开验证预期批注、xref 链、原前缀与签名状态，再条件提交并发布新快照。
+[`Publication::open`](../src/epub/publication.rs) 读取容器描述和包文档，要求 OPF 的 `version` 为 `3.0`。每个清单项目须有唯一 ID 和解析后的资源路径，资源必须存在。清单须指定唯一的 XHTML 导航文档，spine 至少包含一个线性阅读项。
 
-### 7.3 EPUB 脚本沙箱与异步 OCR
+- `spine()` 包含所有出现项，`OccurrenceId` 从零计数。`reading_order()` 跳过 `linear="no"` 的项目，保留其余项目的原始顺序。
+- `progression()` 返回 `Default`、`Ltr` 或 `Rtl`。页面推进方向、文字书写方向和手势映射分别处理。
+- `toc()` 按需读取带有 `epub:type="toc"` 的导航，返回标签、嵌套深度、出现序号和可选片段。资源重复出现时，优先选第一个线性出现项。只有非线性出现项时，选其中的第一项。
 
-**脚本设计。** 内容视为不受信任。根据 manifest、类型和实际执行上下文分派 FXL spine、流式 scrolled-doc/scrolled-continuous spine、受限容器及 fallback。启动时注入同一受控 `navigator.epubReadingSystem` 实例；DOM 修改仅限已获准的 spine 文档。在容器级使用独立受限 iframe，限制父及其它书内 DOM 访问，外层固定容器尺寸。脚本不得屏蔽读者界面兜底导航；旧 generation 的消息、布局和渲染失效。
+容器描述、OPF 和导航文档按 UTF-8 XML 处理，禁用 DTD。能读出清单中的字体、SVG 或 MathML 资源路径，不代表已完成字体塑形、图形渲染或公式排版。
 
-- **Web。** 同一用户特定出版物实例复用唯一 origin，脚本宿主用该 origin 的 sandbox iframe，主应用在独立 origin。嵌套受限容器使用更严格的独立 sandbox。Shadow DOM 只进入无可执行内容的静态路径。可信 Service Worker 按会话和资源授权交付包内请求；无法使用时，在已隔离 origin 内创建并回收 Blob URL。Bridge 校验 source、会话 scope、消息类型和大小；内容无权注册自身 SW、取宿主密钥或放宽网络策略。
-- **iOS / Desktop。** 独立非持久 WebView，`WKURLSchemeHandler` 或桌面等效宿主资源映射，按真实 origin 和 UI 线程规则注入。scheme 安全属性由实机证实。WKWebView/桌面 WebView 的导航/请求控制与 CSP、sandbox、会话存储策略共同实施。
-- **网络与生命周期。** CSP 默认拒绝，只开放会话授权的出版物资源，禁联网 API、外部表单、弹窗、下载及未授权持久存储。必须通过真实请求跟踪确认子框架自导航、重定向和元素请求无法触及外网；仅 CSP/SW 的配置不足以证明。冻结、离开文档、授权改变或过载时取消请求、终止会话、撤销资源 URL 与桥 token。宿主隔离原型未达标时报告明确安全降级，启用作者 fallback，未达标路径不计为脚本通过。
-- **原生与墨水屏。** 原生 Rust 排版首版静态处理 fallback。具备受控脚本宿主的设备可运行已验收的 FXL/容器脚本，将 invalidation 归并为离散刷新。受限设备只呈现安全的静态内容；作者无 fallback 时明确说明并允许返回目录。完整首发宿主依第 8 节验收脚本能力。
-
-**OCR 设计。** `OcrInput` 持有已授权 PDF 页面裁剪图、像素到 PDF 默认用户空间的逆矩阵、语言、DPI、源修订、模型版本和预算。`OcrResult` 回传带来源、置信度、阅读顺序和逐词/cluster 几何的结果。端侧模型、iOS Vision、Web Worker、桌面实现使用同一异步 Trait。前台页可取消优先，后台/OCR 不抢占翻页的 CPU 与像素配额。
-
-1. 可验证的原生 ToUnicode 与结构树/ActualText 为优先来源；只有缺文本、低置信或扫描区域触发 OCR。对重叠的隐藏文本与 OCR 做区域和文本去重，优先保留可靠原生锚；无法映射的锚保留 OCR provenance、文本范围及置信度。
-2. 将 crop、旋转、UserUnit、DPR、tile offset 反变换到默认用户空间 quads。点击、搜索和高亮通过相同几何解析，检索规范化保留原始 OCR 区间。重识别或源修订变化时按区域与引用验证匹配，歧义显式返回。
-3. 缓存键包含授权域、源 revision、页 Ref、区域、DPI、语言、模型版本与源像素标识。输出遵守抽取权限，图像 Buffer 和缓存随撤权/失效回收。在宿主许可之外禁止跨进程或外部传输。
+<a id="pdf"></a>
 
-### 7.4 纯 Rust PDF 与印刷级软打样
+## PDF 引导与页树
 
-| 阶段 | 实现与验证 |
-|---|---|
-| 引导和修订 | 头 `%PDF-` 定义读偏移基准。从尾 `startxref` 读取 xref 表或流，合并混合 xref，追踪 `/Prev`，按需解码压缩对象流。新修订优先，free 项屏蔽旧对象；计算有效 `/Version`。使用循环、深度、对象数以及膨胀预算，修复模式单独报告。［EC3 §7.5.2 54–55/69–70，§7.5.6–8 60–69/75–84，含 §7.5.8.2 66/81］ |
-| 压缩与加密过滤器 | 按 `/Filter`、`/DecodeParms` 和授权上下文构造有界过滤链，覆盖 ASCIIHex、ASCII85、RunLength、LZW/Flate Predictor、DCT、JPX、JBIG2、CCITT、Crypt。DCT/JPX 保留原位深、色彩与透明信息；JBIG2 限制全局 segment，CCITT 验证行宽与模式。夹具覆盖正常、组合、越界、截断和预算。［EC3 §7.4 34–53/49–68；子节定位见 `pdf-section-crosswalk [SECTION: 7.4.1]`–`[SECTION: 7.4.10]`］ |
-| 解释器与图形状态 | 解释有序操作数和运算符，保存 q/Q、CTM、路径、描边/填充/裁剪、文本矩阵、资源和颜色转换状态。绘制有序页内容流、Form/图像 XObject、批注外观，保留跨流和调用边界的有效状态。［EC3 §7.8.2 110/125，§8.3.2 节首 149/164，§9.4 节首 306/321］ |
-| 字体和文本 | 支持 Type1、CFF/Type1C/CID CFF、TrueType、Type3、Type0/CID、编码与 CMap。绘制路径按 PDF 字形选择、宽度和位移执行；Type3 在受控图形状态解释 CharProcs。抽取路径使用 ToUnicode、实际文本和结构关联。PDF Text String BOM 另行解码。字体替换产生可观测诊断。［EC3 §9.6、§9.7 节首 313/328、327/342；§9.9、§9.10 节首 351/366、355/370；§7.9.2.2 116–117/131–132］ |
-| 复杂成像 | 处理隔离和镂空透明组、混合空间、混合模式、alpha/luminosity 软蒙版、颜色叠印、函数 Shading、着色及未着色 Pattern。分瓦片保留组语义及边缘所需的重叠。［EC3 §8.7、§11.4、§11.6、§11.7.4 节首 219/234、402/417、415/430、428/443；书签范围内的各操作须逐项依据正文验证］ |
-| 栅格化 | 同一 DisplayList 交由纯 Rust CPU 矢量+图像栅格或 GPU 实现。CPU 为确定性参考，GPU 可对复杂操作调用相同 Rust CPU 函数合成中间瓦片；报告精度和降级。宿主不得重复执行已应用的转换。 |
+### 偏移和修订
 
-**颜色计划。** 保留对象源、混合空间、印刷目标、宿主设备 profile 及每次转换参数。启用尊重输出意图时，页级意图优先于适用文档级意图；工作流选择匹配的 subtype 和配置。默认屏显可以独立于输出意图，但始终尊重源 ICCBased 与默认色空间。软打样请求指定印刷目标、设备 ICC 和介质模拟，profile 解析失败或缺失须显式输出失败/降级。
+[`Bootstrap::open`](../src/pdf.rs) 在开头 1024 字节中查找文件头，从末尾最多 4096 字节读取结尾和 `startxref`。无法解析时返回错误，未提供启发式文件修复。
 
-- **ICC v2/v4。** 纯 Rust CMS 校验 header、tag、位深、曲线和 CLUT 形状，执行适用的矩阵/TRC、A2B/B2A、LUT 和 PCS XYZ/Lab 转换。DeviceGray/RGB/CMYK 有明确默认配置，支持 CalGray、CalRGB、Lab、ICCBased、Indexed，Separation/DeviceN 保留着色剂、tint transform、alternate 和 overprint。透明组先按规范在组混合空间合成，再按相应意图转入父组；目标不支持的专色和 alternate 近似须标记。［EC3 §8.6.5.3–6 节首 187/202、189/204、191/206、194/209；§8.6.6.4–5 节首 200/215、203/218］
-- **ISO 18619 BPC。** 图形状态带 `UseBlackPtComp`，将 ON、OFF、Default 和绝对色度强制 OFF 传到执行转换的阶段。缓存键至少含源/混合/目标 profile 指纹、渲染意图、实际 BPC、介质模拟和输出格式。测试覆盖对象到组、组到父组及最终输出。ISO 18619 算法原文和参考向量另行补齐。［EC3 §8.6.5.9 198/213，§11.7.5.3 435–436/450–451］
-- **输出转换。** Web 以 sRGB 为兼容目标，经过能力验证时协商 Display-P3。软打样由印刷目标及纸白/墨黑模拟转换到当前设备，明确能否复现色域。墨水屏在软打样或默认屏显之后应用校准灰阶、Gray8 或稳定灰阶抖动，留存颜色 trace 供有彩色目标的独立校验。屏幕和面板模拟不能用于证明实体印刷质量。
-- **验收。** 锁定参考 ICC、源样本、BPC、介质模拟、像素格式和设备目标，验证页级优先、组内转换、专色、透明度与 CPU/GPU 等价。参考实现只用于开发阶段交叉校验。［EC3 §14.11.5 820–824/835–839；第 9.1 节两个颜色样例］
+`header()` 返回文件头的物理位置。`revisions()` 返回从新到旧的逻辑偏移。使用 `physical(Logical(n))` 换算一次即可。`Entry::Direct` 已包含物理偏移，不要再加文件头的位置。
 
-<a id="milestones"></a>
+例如，[接入示例](core.md#读取一本书的结构)中的 PDF 从字节 656 开始，`startxref` 为 4248。对应的交叉引用表位于文件字节 4904，直接从 4248 读取会落在错误位置。
 
-## 8. M0–M3 与验收预算
+| 查询 | 返回值或限制 |
+| --- | --- |
+| `revisions()` | 沿 `/Prev` 读取交叉引用表或流，检测循环。同一修订中，混合引用的补充流优先于表。 |
+| `entry(n)` | 保留最新修订的条目，包括表示对象已释放的 `Free` 项。旧修订中的同号对象不会重新出现。 |
+| `object((number, generation), cancel)` | 按对象号和生成号读取非流对象，支持从对象流中取出压缩对象。 |
+| `encrypted()` | 表示解析到的 trailer 中存在 `/Encrypt`。核心不提供解密，此时读取对象会返回 `Encrypted`。 |
 
-以下均为**设计验收门槛**。Hebi 尚无出版物兼容性或性能测量。每次验收记录构建、平台与后端版本、用例与语料提交、权限/输入模式、viewport、DPR、字体、色彩配置和结果。失败、未执行、适用条件和规范强度分别记录。
+[交叉引用流与对象流解码器](../src/pdf/stream.rs)接受未过滤数据和单一 `FlateDecode`，支持无预测和单通道 8 位 PNG 预测。此范围只针对结构读取，不包含 PDF 页面图像和内容流的通用解码。
 
-| 阶段 | 交付边界 | 可量化退出条件 |
-|---|---|---|
-| M0 · 原型与契约 | `ByteSource`、预算、授权/脚本/OCR Trait；ZIP 中央目录及 xref 表/流、对象流、修订图；CPU 最小绘制 reference、灰阶帧结构。 | 7/7 EPUB 确认 OPF、nav、spine 和 manifest；7/7 PDF 确认头、startxref、页数、有效版本。原始 locator 序列化往返 100%；两格式对区间越界、取消、过期 revision 分别有正反例。每个首发宿主提交资源桥、CPU 输出、ABI 内存所有权测试；墨水屏原型展示一帧全刷及一帧局刷。 |
-| M1 · 首发可阅读 MVP | Web 浏览器、iOS/Desktop WebView；原生 EPUB 受限排版与离散页；纯 Rust PDF xref、Flate/ASCII85、基本资源与路径、Type1/TrueType、文本和外观；sidecar；脚本/OCR/DRM 的可运行初版。 | 每个首发宿主通过 4/4 EPUB（RTL 顺序/槽位、两种前缀 CSS、OTF）和 5/5 PDF（Simple、offset、incremental、两份 UTF‑8）。每格式 20 个锚跨重排或 PDF 缩放/旋转保持定位。至少 1 套无 WebView 墨水屏参考配置，验证离散翻页、Gray8、稳定 1-bit、高亮脏区。授权脚本最小集验证 FXL spine 和流式容器内、`scrolled-doc`（若启用流式 spine）；端侧 OCR 至少验证一页扫描及一页原生/扫描混合；DRM 初版验证 PDF Standard 用户/Owner 和权限拒绝、EPUB IDPF；发布声明须列出尚在 M2–M3 的能力。 |
-| M2 · 格式能力与写回 | EPUB 继续扩大原生 CSS、FXL、SVG/MathML；纯 Rust PDF 完成全部列出的过滤器分派和适用类型、字体/CMap、复合透明及 CMS 主要路径；DRM LCP/自定义 Provider、PDF 扩展安全处理；OCR 去重/几何；受控原生增量回写。 | 配置宣称完整支持的路径须满足关键 7/7 EPUB、7/7 PDF 中的对应条件，两个颜色样例均有匹配的选择/转换 trace 和参考渲染。每类 PDF 过滤器至少 2 个有效正例及 1 个错误/预算例。M2 先对无签名允许批注的样本做 100% 写回、重开、原前缀哈希对照和并发冲突；签名策略未通过的样本仍保留 sidecar。LCP 和自定义 provider 各通过一条授权和拒绝/撤销路径。 |
-| M3 · 高兼容性与安全验收 | 完成纯 Rust PDF 1.7/2.0 的复杂字体、混合、过滤器、ICC v2/v4、ISO 18619 与签名回写验收。发布路径具备 EPUB 脚本、DRM、OCR、软打样。墨水屏按实际能力报告受限的脚本和色彩输出。 | 经核对且适用的 MUST/SHALL 冻结测试全部执行并通过；SHOULD 通过率 ≥95%，冻结 EPUB 适用清单执行覆盖 ≥90%，未执行逐项登记。各个声明支持的完整宿主保持 7/7+7/7 基线。三首发宿主逐个验证授权脚本的 origin、容器约束、navigator 对象、fallback 以及外网/持久化阻断；DRM 解密、权限、过期和无明文持久化复测。PDF 每个已承诺能力×版本至少 2 个正例和 1 个异常/降级例；签名样本覆盖原始签名验证、DocMDP 允许或拒绝、FieldMDP 保护、基线冲突及中断恢复；失败用例不得留下新可见修订。 |
+### 页面几何
 
-| 暂定预算 | 验收配置 |
-|---|---|
-| 通用 | 固定语料中至少各一份 ≥500 MiB PDF/EPUB，参考设备至少 20 次冷启动，首屏 p95 ≤2 s。除已登记的超大首屏资源/索引，首屏读取量 ≤5%。三屏跳转后核心常驻缓存+在途解码峰值 ≤128 MiB，WebView/GPU 宿主内存另记。 |
-| 墨水屏 | 参考设备固定分辨率、波形、电源条件和固件，至少 50 次稳定翻页与 50 次局部更新。面板提交前 CPU 活跃时间 p95 ≤200 ms/翻页、≤50 ms/高亮局刷；面板显示耗时单测。常驻核心缓存+在途解码峰值 ≤48 MiB，像素缓冲 ≤12 MiB，可见任务优先且同时最多一个 CPU 密集解码任务。 |
-| 刷新 | 静态页 50 次局部高亮中，在区域与残影预算允许的前提下 ≥95% 输出局刷，设备坐标中脏矩形之外 0 非预期像素变化，全刷与局刷后的软件像素一致。无变化更新 100% 省略。不同面板的波形、全刷频率和残影阈值按实测配置。 |
-| OCR 与色彩 | 冻结端侧语料的文字及区域基线，再设分语言词准确率目标；所有几何用例跨方向重投影误差 ≤1 设备像素。软打样参考测试的色块先用 ΔE00 p95 ≤2 做工程门槛，同时核对 profile、BPC、绝对色度及组转换 trace，阈值以选定参考数据定稿。 |
+[`page_tree()`](../src/pdf/pages.rs) 先打开 Catalog 和页树根。`effective_version()` 取文件头版本与 Catalog 中声明版本的较高者。`page_count()` 来自根节点的 `/Count`，未访问的子树不会全部展开。
 
-写回与脚本安全关键路径以门槛为准，首个失败样本进入诊断和重测；上游阅读系统的报告只参与论证和回归选样。
+`page(index, cancel)` 按从零开始的索引查找目标页，检查访问路径上的父子引用，解析继承属性。返回页对象引用、`MediaBox`、`CropBox`、旋转角度和资源字典。缺少 `CropBox` 时使用 `MediaBox`。旋转角必须是 90 度的整数倍，返回值归一到 0、90、180 或 270 度。
 
-<a id="fixtures"></a>
+<a id="limits"></a>
 
-## 9. 14 个本地样例走查
+## 读取上限
 
-### 9.1 PDF 2.0 · 纯 Rust 文件与成像路径
+两种格式各自接收 `Limits`。下表列出 `Default::default()` 的配置。修改单项上限时，还要为并发读取、解码和在途像素预留[会话预算](architecture.md#资源预算与取消)。
 
-下列数字与对象来自原始 7 文件，经只读 Python 字节检查和 qpdf 对象读取；画面旁证来自既有 Poppler 记录。每项走查是纯 Rust Hebi 的验收设计。直接检查对象解析、Rust 图形解释器和软件/GPU 输出，qpdf 与 Poppler 只提供独立旁证。样例提交 `c20f2c17bfcc4baab7cfe62e70fae64caf14d5fa`。［`pdf20examples-catalog [EXAMPLE: 文件名]`；原始目录 `knowledge/data_room/raw/pdf/pdf20examples/`；`pdf-poppler-observations [RENDER: …]`］
+| 格式 | 字段 | 默认值 | 计量范围 |
+| --- | --- | ---: | --- |
+| EPUB | `directory_bytes` | 16 MiB | ZIP 中央目录 |
+| EPUB | `entries` | 100,000 | ZIP 中央目录条目数 |
+| EPUB | `compressed_bytes` | 64 MiB | 每个成员的压缩字节数 |
+| EPUB | `output_bytes` | 64 MiB | 每个成员解压后的字节数 |
+| EPUB | `expansion_ratio` | 256 | 成员输出大小与压缩大小的最大倍数 |
+| PDF | `revisions` | 64 | 修订链长度 |
+| PDF | `entries` | 250,000 | 跨修订累计的交叉引用条目数，包含被覆盖项。也限制页数和页树遍历。 |
+| PDF | `section_bytes` | 4 MiB | 读取窗口与解码流大小分别受限 |
 
-1. **Simple PDF 2.0 file.pdf。** 原始 xref 在 4851，页 `4 0 R` 按序引用 `5 0 R`、`6 0 R`，带 Type1 `F1`；Catalog 有 XMP。走查时，解析页树和两个连续内容流，构造路径、线型、文本状态和字形，搜索 `HelloWorld` 返回页引用与几何，重画时显示形状、虚线和该文字。流顺序或图形/文字状态处理错误、路径/字串缺失、放大后锚移位即失败。
-2. **PDF 2.0 with offset start.pdf。** `%PDF-` 从 656 开始，`startxref=4248` 指向容器字节 4904 的 xref；页 `4 0 R` 的 `6 0 R` 包含 `This is a PDF 2.0 document`。走查时，源偏移在 I/O 入口加一次 origin，解析、搜索及渲染同一页。若 trace 落到 4248、靠全盘扫描才打开、或相同对象被重复加偏移，即失败。
-3. **PDF 2.0 via incremental save.pdf。** 文件头 1.7，两个 xref 4287、5342，新增 trailer `/Prev 4287`，最新版 Catalog `1 0 R /Version /2.0`；同号 `6 0 R` 的最新流写着 `PDF 2.0 Words Have Spacing`，与 README 预期措辞有出入。走查时，新到旧合并而保留修订来源，页 `4 0 R` 的文本和定位使用最新流，展示 2.0；并验证旧修订仍可按裁定的快照查看。只认 1.7、搜索命中旧流或画面/索引修订不同即失败。
-4. **PDF 2.0 UTF-8 string and annotation.pdf。** 页 `5 0 R` 引用高亮 `2 0 R`，`/Contents` 为 EF BB BF + 泰文，`/QuadPoints` 对应 `/Rect [100 200 400 236]`，`/AP /N` 指向画黄色矩形的 Form `3 0 R`。走查时，解析原生注释与原始坐标，画 AP、UI 单独展示注释文本，检查变换后区域仍可点击。出现泰文乱码、改写原生顶点顺序、点击区域偏移或未用外观流即失败。［另见 EC3 §12.5.2 表166、§12.5.5 节首 474/489、§12.5.6.10 表182 492–493/507–508］
-5. **pdf20-utf8-test.pdf。** `/Info 2`、大纲 `8 → 9/10/11`（目标指向页 `12 0 R /XYZ`）、`/StructTreeRoot 7`、`/ParentTree 14`、结构元素 `24` 的 `/ActualText`、`/Alt`。原始十六进制及字面字符串八进制转义 `\357\273\277` 解码后，确认 `2 /Title`、三个大纲 `/Title`、`24 /ActualText` 和 `24 /Alt` 的 BOM 都是 EF BB BF，补齐归档中 `9` 和 `24` 的缺项；对象 3、4 的 `/Name` 也经原字节确认是 EF BB BF。走查时，文档标题保留非 BMP 字符，大纲标签保留变体序列和 bidi 控制符；目录跳到三组不同 XYZ；结构路径连到页 12 的图形语义，查询和可访问呈现区分 ActualText/Alt。若 BOM 混入 UI、字符丢失、三项坐标被合成同一项，或结构锚断开，即失败。另造 FE FF/PDFDocEncoding 和异常字符串列入验证。［`pdf20examples-utf8.txt`；EC3 §14.9.3–4 800/815］
-6. **PDF 2.0 image with BPC.pdf。** 页 `3` 的图形状态 `4` 为 `/UseBlackPtComp /ON`、`/RI /Perceptual`。图像 `6/7` 的 JPEG 压缩流逐字节相同，分别取 `5 /CalRGB` 与 `/DeviceRGB`，流 `8` 用两套矩阵放置。走查时，两个对象各保留自己的源空间和几何，目标 ICC 固定时分别记录适用的 BPC 与变换，参考图验证颜色差。相同 JPEG 使引擎误合并两种颜色语义、BPC trace 丢失，或绝对色度对照仍启用 BPC，即失败。两图颜色不同本身不足以隔离 BPC，须对单一源空间做 ON/OFF 对照。
-7. **PDF 2.0 with page level output intent.pdf。** 页 1 为 `3 0 R`，页 2 为 `4 0 R`，共享内容 `6` 与图像 `5`；页一级的 ICC `10` 为 eciRGB，Catalog ICC `9` 为 Adobe RGB (1998)，是不同字节的 ICC 流。走查时，按页对象定位或链接，两页仍可共享源解码；尊重该 PDF/X 意图时，页 1 选 `10`、页 2 用 Catalog 的 `9`，以颜色 trace 和同一目标空间的参考变换验证。页 1 误选 `9`、页 2 被第 1 页的转换缓存污染即失败。既有两张 Poppler PNG 的哈希相同，该输出无法区分所走路径。［EC3 §14.11.5 824/839］
+出版物解析还单独限制每个 XML 输入为 4 MiB、最多 100,000 个节点，并检查嵌套深度。读取页树时最多沿目标路径处理 64 层分支。上述约束与 `MemorySource::from_file` 的整文件复制上限相互独立。
 
-字节交叉核验记录如下。长度与位置单位为 bytes，偏移从 0 起算。
+<a id="errors"></a>
 
-| PDF 样例简称 | 文件长度 | 头位置 | `startxref` 逻辑值 | xref 容器位置 |
-|---|---:|---:|---|---|
-| Simple | 5211 | 0 | 4851 | 4851 |
-| offset start | 5264 | 656 | 4248 | 4904 |
-| incremental save | 5607 | 0 | 4287、5342 | 4287、5342 |
-| UTF-8 annotation | 4504 | 0 | 4206 | 4206 |
-| utf8-test | 13926 | 0 | 13258 | 13258 |
-| image with BPC | 8989 | 0 | 8589 | 8589 |
-| page level output intent | 10538 | 0 | 10137 | 10137 |
+## 错误处理
 
-增量样例的对象 1 两次出现于字节 20、4779，对象 6 两次出现于字节 2878、4876。BPC 样例图像对象 6/7 的 JPEG 流均为 1466 bytes，SHA‑256 为 `75458a170b972a71b8e8ebbd14468e6aaf5119f521fbee091c53bc0f24aeab5c`。页级输出意图样例的 ICC 对象 9/10 分别为 560、1992 bytes，均在各自的流内偏移 36 处含 `acsp`。SHA‑256 分别为 `304f569a83c1e5eddaddac54e99ed03339333db013738bb499ab64f049887e28` 和 `362761d7c9d7b3ae4323d03cb80993b4eb56b70a6bbdc463fa2f42556b8653b6`。
+| 错误 | 建议检查 |
+| --- | --- |
+| `InvalidZip`、`InvalidContainer`、`CorruptMember` | 核对 ZIP 边界、首个成员、容器描述和成员完整性。 |
+| `InvalidPath`、`DuplicatePath`、`MissingMember` | 检查路径大小写、规范化冲突和清单引用。 |
+| `InvalidPublication` | 检查 XML、清单、spine 和导航文档的结构。 |
+| PDF 的 `Bounds`、`Cycle`、`Invalid` | 先核对页索引和偏移单位，再检查修订链、父子引用和对象生成号。 |
+| `LimitExceeded`、`Limit` | 分别核对 EPUB 或 PDF 上限。先定位超限对象，避免无限制地重试或增大预算。 |
+| `Unsupported`、`Encrypted` | 区分不支持的编码、过滤器与加密输入。不要将这些错误视为文件损坏。 |
 
-### 9.2 EPUB · 浏览器/WebView、原生能力与锚点
-
-每例从 container → OPF → manifest/spine → 内容后端。引用的路径相对于 `knowledge/data_room/raw/epub/epub-tests/tests/<用例 ID>/EPUB/`，并可用 `epub-test-catalog [CASE: ID]` 回查。以下源文件判据已核对。宿主后端按同样的几何和锚点验收，逐步为原生后端启用能力。
-
-1. **pkg-spine-progression_rtl。** `package.opf:7–9,19–31` 载入四项及 rtl，且无 FXL 声明。保持导航/逻辑顺序 1→2→3→4，页面相对位置由右至左。Next 从第一项到第四项，锚按 occurrence 生成，CSS 正常布局。改变输入映射不会改变 spine 或文字方向。页序翻转、第四页在第三页右边或强制直排即失败。末页所述右移暂作独立观察项。［`nav.xhtml:8–11`，`content_004.xhtml:7–8`］
-2. **css-epub-writing-mode。** cascade 逐文档解析前缀；三个内容项依次为横排、从右开始直排、从左开始直排。用相同文本节点范围比较几何（行轴、列起点）和重排后命中。如三项输出方向相同、列起点颠倒或局部书写模式改变全局页序，即失败。［`content_001.xhtml:8–10`、`content_002.xhtml:5–8`、`content_003.xhtml:5–8`］
-3. **css-epub-text-orientation。** 根元素有两种 writing-mode 声明，前缀 text-orientation 分别为 mixed、upright、sideways、sideways-right。按层叠样式和字符属性进行塑形/摆放，保留文本簇与变换的回指。mixed 下英文侧转、日文竖排；upright 下英文直立；两种 sideways 均使英文和日文侧转。同一竖排列把四段画成相同朝向，或视觉命中落到错误字符，即失败。分别保留一种 writing-mode 的对照列入补证。［`content_002.xhtml:5–20,26–34`］
-4. **lay-fxl-page-spread-right。** 包声明 pre-paginated，第一页有 `page-spread-right`，viewport 900×600，无显式 spread。开启合成跨页后，按 ICB 裁剪并按槽位缩放，第一页落右槽，目录/点击回到 spine 第一次实际出现。左槽可留空，空槽无可持久化内容。第一页落左槽、单项被动态拆页、相邻 FXL 槽有间隙或空槽劫持锚即失败。［`package.opf:15–18,29–34`、`page_001.xhtml:3–8`；另见 3.4 改名案例］
-5. **cnt-css-fonts_ot。** `@font-face` 读取 manifest 中 `fonts/FrankyToys.otf`，按字体表识别，塑形结果保留字体实例及 cluster。原始字体 SFNT 签名 `00 01 00 00`，含 glyf/loca、GSUB/GPOS/GDEF。该夹具可覆盖 OpenType TrueType 轮廓路径，CFF/CFF2 另测。正文测试行应由目标字体绘制且可定位。静默 fallback、按扩展名强行判为 CFF 或文本锚漂移即失败。［`package.opf:15,20`，`content_001.xhtml:4–20`，原始字体表］
-6. **cnt-mathml-support。** XHTML 的 MathML 命名空间、`msup` 与 alttext 进入 MathML 后端，保留公式节点及语义/选择锚。公式可见，上标 2 明确抬升；点击公式可回指相应文档节点。扁平成普通文字、仅显示 alttext 或上标处于基线即失败。［`content_001.xhtml:6–20`］
-7. **cnt-svg-css。** manifest 指定独立 SVG；解析 viewBox、内部 style、`.fil0` 与 `url(#star)`，SVG 元素与几何相互回指，含文本节点可搜索。图案路径应有重复星形填充；只显示纯色/空白、误将内部 CSS 剥离、节点命中在错误坐标即失败。与 inline/reference 两个用例配对验证样式隔离。［`package.opf:14,18`、`content_001.svg:1–25`］
-
-<a id="gaps"></a>
-
-## 10. 待核验事项与补证计划
-
-| 缺口 | 补证与验收动作 |
-|---|---|
-| EPUB 3.4 正文及条款映射 | 固定对应 EPUB/RS 正文、修订和有效锚点，核对 33 个需对应版本的引用与 13 个未精确匹配的 3.3 引用。其中 2 个在另一份 3.3 文件有同名锚（`#page-spread-center`、`#sec-linked-records`）。SVG 引用测试中 `#confreq-rs-css-embed-ref` 的语义候选为 `#confreq-svg-rs-css-embed-ref`，RTL 用例的 `#confreq-rs-spine-progression` 仍需溯源。核对新旧测试键及判据。 |
-| PDF 1.7 正文及特性差异 | Adobe 授权副本与本地文件同哈希且 `copy:no`，另一取回路径失败。取得可检索的获授权正文，再对照旧版加密、权限、坐标、过滤器、混合和签名义务。补充旧版加密算法向量、新版 R6/认证/权限篡改、Public-key、不同 Crypt filter、xref 混合、签名与增量组合。 |
-| Font / CFI / Unicode | 用一手 Microsoft Typography 和 CFF/CFF2 规范以及真实字体夹具验证表与脚本。冻结 EPUB CFI 文法/偏移互操作、Unicode 对应版本 LineBreakTest 和 CLReq 地区差异，补 PDF UTF-16BE、PDFDocEncoding、语言 escape、损坏字符串和内容字形编码夹具。 |
-| Adobe 和 LCP | Adobe 混淆 URI/算法和真实旧 EPUB 向量、本地两份 IDPF 测试无法验证的 Adobe 路径。LCP 获取对应版本的技术规范、测试许可证及已获许可的测试配置，确认撤权、口令、跨平台密钥边界和缓存行为。PDF 旧专有值对照一手扩展文本。 |
-| 脚本与 Web/iOS/Desktop 隔离 | 依据各平台目标浏览器实测 origin、scheme、SW scope、跨 frame 和全类型外网请求阻断；对照 B.4.1.1 未知特征值与 WebIDL boolean 的表述。测 `DOMContentLoaded`、嵌套初始化、scroll 模式、fallback、无持久存储与回收。对无 WebView 墨水屏选择可证明能力范围。 |
-| RTL 与设备 | 录制键盘、手势和无障碍输入到逻辑 Next/Previous、物理位置和实际页序的映射；增加 PPD 显式/缺省/default 和 FXL 计算方向冲突夹具。选定参考设备、固件、刷新波形和阈值，实测低内存、低 CPU、灰阶和局刷。 |
-| 纯 Rust 成像及 CMS / OCR | 增补 JPX/JBIG2/CCITT 的正常、组合和损坏图片，以及 Type3/CFF、透明组、spot/overprint、Shading/Pattern、ICC v2/v4 和 ISO 18619 标准及参考向量。取得本地合法用例和可比较的目标色域，复测 Poppler 两页 PNG 相同但 profile 不同的路径。冻结离线 OCR 测试语料、模型许可、语言基准与跨平台误差界；另测隐藏文本、结构树、旋转和标注重定位。 |
-
-补证与实现验证以固定源提交、可复查夹具、应用能力矩阵、构建配置和执行记录闭环。现有上游报告、qpdf 字节检查和 Poppler 预览均为本地证据，Hebi 通过数从实现后的运行结果累积。
-
-<a id="sources"></a>
-
-## 11. 本地来源入口
-
-- 查证协议、原始资料入口、方向歧义和候选缺口。 [查证协议](../knowledge/wiki/SKILL.md) · [知识索引](../knowledge/wiki/_index.md) · [优先核对事项](../knowledge/wiki/escalations.md) · [覆盖缺口](../knowledge/wiki/open_questions/raw-coverage.md)
-- EPUB 规范、夹具、报告及其索引。 [EPUB 3.3](../knowledge/data_room/docs/epub-33.txt) · [阅读系统 3.3](../knowledge/data_room/docs/epub-rs-33.txt) · [用例](../knowledge/data_room/docs/epub-test-catalog.txt) · [用例 JSON](../knowledge/runs/expansion-01/epub-cases.json) · [上游报告目录](../knowledge/data_room/docs/epub-report-catalog.txt)
-- PDF 两版节号、正文核验、样例及独立预览。 [条款对照](../knowledge/data_room/docs/pdf-section-crosswalk.txt) · [EC3 核验记录](../knowledge/data_room/docs/iso-32000-2-ec3-layout-facts.txt) · [EC3 文本字符串](../knowledge/data_room/docs/iso-32000-2-2020-ec3.txt) · [EC3 原文](../knowledge/data_room/raw/pdf/ISO_32000-2_sponsored_EC3.pdf) · [样例对象](../knowledge/data_room/docs/pdf20examples-catalog.txt) · [UTF-8 样例](../knowledge/data_room/docs/pdf20examples-utf8.txt) · [Poppler 观察](../knowledge/data_room/docs/pdf-poppler-observations.txt) · [PDF 1.7 副本检查](../knowledge/runs/expansion-01/pdf17-source-check.json)
-- 排版与 OpenType。 [UAX #14](../knowledge/data_room/docs/uax14.txt) · [CLReq](../knowledge/data_room/docs/clreq.txt) · [Microsoft Typography](../knowledge/data_room/docs/microsoft-typography.txt)
+底层读取失败分别包装为 `epub::Error::Source` 和 `pdf::Error::Read`。取消后重试需使用新令牌，源变化后应放弃旧快照并[重新打开](core.md#从打开到显示)。

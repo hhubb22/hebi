@@ -1,0 +1,54 @@
+# 参与 Hebi 开发
+
+## 本地开发
+
+安装 rustup 和宿主链接器。Windows 使用 MSVC 工具链，需要 C++ 构建工具和 Windows SDK。若找不到 `link.exe`，检查这些组件后在开发者 PowerShell 中重试。
+
+[工具链配置](rust-toolchain.toml)固定 Rust 1.100.1、rustfmt、Clippy 和 `wasm32-unknown-unknown` 标准库。首次构建需要下载未缓存的工具链和依赖。以下命令均在仓库根目录运行。
+
+```sh
+cargo build --locked
+cargo test --locked
+```
+
+默认测试不需要外部书籍。每组测试应显示 `test result: ok`。标记为 `ignored` 的外部样例测试需另行准备输入。运行 `cargo doc --locked --lib --no-deps` 可从[公开模块](src/lib.rs)生成 API 文档，打开命令输出的 `hebi/index.html`。
+
+<a id="ci"></a>
+
+## 提交前检查
+
+[Rust CI](.github/workflows/ci.yml) 在 Windows 和 Linux 上对根目录的 [`hebi` 包](Cargo.toml)执行以下检查。
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked
+cargo test --locked
+cargo build --locked --lib --target wasm32-unknown-unknown
+```
+
+最后一步只交叉编译库。实际运行宿主示例请看 [Web](docs/web-host.md)、[Windows](docs/desktop-host.md) 和 [iOS](docs/ios-host.md) 指南。[iOS 适配器](hosts/ios/Cargo.toml)是独立的 Cargo 包，根目录的测试不会执行它的用例。[模拟器工作流](.github/workflows/ios.yml)另行运行 XCTest。
+
+## 按改动选择测试
+
+| 改动范围 | 在根目录运行 |
+| --- | --- |
+| 打开、取消与权限 | `cargo test --locked --lib --test source --test budget --test access` |
+| 容器、页树和定位 | `cargo test --locked --lib --test epub --test pdf --test pages --test locator` |
+| 视图与设备回执 | `cargo test --locked --test navigation --test presentation` |
+| 像素和刷新区域 | `cargo test --locked --test raster --test eink -- --show-output` |
+
+### 可选的外部样例
+
+若已有成套样例，设置以下环境变量后执行 `cargo test --locked -- --include-ignored`。两组都需要准备。确认 EPUB 与 PDF 的重开测试实际执行且没有跳过。
+
+| 环境变量 | 目录内容 |
+| --- | --- |
+| `HEBI_EPUB_EXAMPLES` | [W3C 测试集](https://github.com/w3c/epub-tests/tree/3a702f311aab5b22f31fbe47aea2b845cb009f08/tests)中[出版物测试](tests/publication.rs)列出的 7 个用例。每个目录打包为同名 `.epub`，根目录的 `mimetype` 必须最先写入且不压缩。 |
+| `HEBI_PDF_EXAMPLES` | [PDF Association 样例集](https://github.com/pdf-association/pdf20examples/tree/c20f2c17bfcc4baab7cfe62e70fae64caf14d5fa)的 7 个 PDF 文件，保留原文件名。 |
+
+## 维护文档
+
+源码注释和 Rust 文档注释使用英文。README 和项目文档使用中文。公开行为变化时，同步更新对应的[使用指南](README.md#按任务查阅)并复跑示例。格式限制在[格式参考](docs/architecture-reference.md)维护，状态归属和设计取舍在[架构设计](docs/architecture.md)维护。
+
+从一份干净的检出验证 README、链接和命令。示例需要额外输入时，提供读者可以取得的来源和可核对的输出。

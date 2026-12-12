@@ -1,4 +1,10 @@
-# M0 CPU 参考绘制与 PDF 依赖
+# CPU 参考绘制与像素缓冲
+
+用 [`raster::Surface`](../src/raster.rs) 在已有缓冲上填充多边形。[Web](web-host.md)、[Windows](desktop-host.md) 和 [iOS](ios-host.md) 示例使用 RGBA8 传递像素，[墨水屏](eink.md)使用 Gray8 量化和刷新。绘制输入由调用方构造，当前不能从 PDF 内容流直接生成页面。
+
+## 创建表面
+
+例如，一张 3 × 2 的 RGBA8 表面每行有 12 个有效字节。如果行跨度取 16，缓冲就需要 32 字节。仅分配 24 字节会得到 `Length` 错误。行跨度小于 12 则会得到 `Stride` 错误。
 
 ## 像素约定
 
@@ -10,7 +16,7 @@
 
 ## 纯 Rust PDF 路径
 
-下表取自当前锁文件、`cargo tree` 和本地 crate 清单的 license 字段。PDF 引导、交叉引用、对象流和参考绘制由仓库源码实现，绘制本身仅用标准库。表中列出 PDF Flate 解码实际启用的外部依赖。
+[PDF 引导与交叉引用](../src/pdf.rs)、[对象流](../src/pdf/stream.rs)和参考绘制由仓库源码实现，绘制本身仅用标准库。下表列出 [Cargo.lock](../Cargo.lock) 中 PDF Flate 解码用到的外部依赖。
 
 | 包 | 版本 | 用途 | 声明的许可证 |
 |---|---|---|---|
@@ -18,15 +24,6 @@
 | adler2 | 2.0.1 | Adler-32 校验 | 0BSD OR MIT OR Apache-2.0 |
 | simd-adler32 | 0.3.10 | Adler-32 校验 | MIT |
 
-在 Windows 宿主运行参考像素测试，另对 `wasm32-unknown-unknown` 交叉编译库。以下命令可复核依赖、测试与构建。浏览器执行和宿主缓冲交接仍需平台验证。
-
-```sh
-cargo metadata --format-version 1 --locked
-cargo tree --locked --target wasm32-unknown-unknown -p miniz_oxide
-cargo test --locked --test raster
-cargo build --locked --lib --target wasm32-unknown-unknown
-```
-
 ## 范围
 
-本阶段直接用多边形验证像素。完整 PDF 页面仍需内容流解释、曲线和描边、抗锯齿、字体、图片、透明组和色彩管理。只实现矩形裁剪及单轮廓填充。灰度公式未做面板校准。参考向量见 [像素测试](../tests/raster.rs)，覆盖精确 RGBA、Gray8、凹多边形、裁剪、透明度、行填充及缓冲归还。
+当前只实现矩形裁剪及单轮廓填充，灰度公式未做面板校准。完整 PDF 页面仍需内容流解释、曲线和描边、抗锯齿、字体、图片、透明组和色彩管理。
