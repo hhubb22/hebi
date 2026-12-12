@@ -2,6 +2,16 @@
 
 **阅读进度以已确认的画面为准。** 每个活动表面独立持有一个 [`View`](../src/navigation.rs)。已知阅读顺序时，两个视图可用同一份 `Arc<[Locator]>` 创建。`next_page()` 和 `previous_page()` 遵循逻辑阅读顺序，物理手势的映射交给宿主。宿主在提交队列上串行处理导航、失效和回执。
 
+## 从只读文档到已显示帧
+
+使用 [session::reading](../src/session/reading.rs) 时，宿主让 `Reader` 管理各视图，执行器持有格式根和固定的 `ByteSource`。`Ready` 只表示格式根可用。首屏、进度和命中都要等实际显示确认。加密 PDF 使用单独的 [Standard R6 执行器](pdf-standard.md)，不走下述 `Document::load`。
+
+1. 给 `BudgetedSession` 发送 `Open`。在执行器上用 `Document::probe` 识别源，按宿主策略回报 `Public` 或 `Protected`。受限来源先走 `Unlock` 和许可请求，不能把需要授权的源当成公开文档。
+2. 收到 `LoadRoot` 后在执行器上调用 `Document::load`，传入书库的 `document_id`、可信存储版本（可选）和许可，取得 `Reader` 与 `Content`。没有可信版本时，`Reader::verify_revision` 按预算派发摘要任务，执行器用 `run(&content)` 每次读取至多 64 KiB，`bind_revision` 仅接受当前任务的 SHA-256。临时标识只在本次打开内使用，不凭同名、同长度或相同临时字符串恢复记录。
+3. 用 `attach` 建立视图，`navigate` 改变目标，`dispatch` 预留预算并返回任务。`GoTo` 的下标从 0 起，指向 EPUB 的线性阅读顺序或 PDF 的页树顺序。任务带有取消信号，按原样传给 `Content::read` 及后续读取。EPUB 的目标是具体的 spine 出现项，PDF 的目标是页对象；都不是排版后的屏幕页号。
+4. 通过 `complete` 一次提交画面与命中几何。显示前检查 `view(id, now)` 和 `pending()`，实际显示成功才调用 `confirm`。需要[保存进度和高亮](sidecar.md)时改用 `confirm_progress`，同一帧只确认一次。`in_flight` 要覆盖保留的画面和几何；宿主另持缓冲时，须在 `complete` 前调用 `lease`，用完后 `release`。超预算时保留原请求，等有额度再派发。
+5. 关窗调用 `detach`。关闭文档、换源或撤权时立即遮蔽表面，向 `invalidate` 交付相应事件。宿主应在许可到期时主动发撤权事件，不等下一次交互。即使已取消，执行器仍要向原 `Reader` 交还任务：未生成帧时用 `complete(&job, None, now)`，摘要仍用 `bind_revision`。等 `reserved().total()` 降至零后再销毁会话。
+
 ## 快速翻页
 
 | 事件 | 当前目标 | 显示进度和可命中几何 |
@@ -32,3 +42,7 @@
 | `Panel::timeout(id)` 返回真 | 调用 `suspend_hits()`。先排空或复位设备，再调用 `resynchronized()`。等全刷成功且视图接受确认后恢复命中。 |
 
 实际分页、许可校验和物理面板驱动由调用方提供。每个窗口单独管理视图。即使两个窗口显示同一本书，也不能把一个视图的回执交给另一个视图。
+
+## 复验
+
+在仓库根目录执行 `cargo test --locked --test navigation --test reading`，验证连续导航、双视图取消、迟到与重复确认、同名换源、许可到期和预算归还。按[样例说明](m1-fixtures.md)准备外部语料后，运行 `python -B scripts/verify_m0.py`，还会通过[会话测试](../tests/reading.rs)读取 RTL EPUB 第三章和 offset PDF 第 4 号页对象的第 6 号内容流。测试用可控呈现器回报帧，未验证真实排版或物理面板。

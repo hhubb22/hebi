@@ -23,13 +23,13 @@
 
 ### 阅读顺序与目录
 
-[`Publication::open`](../src/epub/publication.rs) 读取容器描述和包文档，要求 OPF 的 `version` 为 `3.0`。每个清单项目须有唯一 ID 和解析后的资源路径，资源必须存在。清单须指定唯一的 XHTML 导航文档，spine 至少包含一个线性阅读项。
+[`Publication::open`](../src/epub/publication.rs) 读取容器描述和包文档，要求 OPF 的 `version` 为 `3.0`。每个清单项目须有唯一 ID 和解析后的资源路径。清单须指定唯一的 XHTML 导航文档，spine 至少包含一个线性阅读项。
 
 - `spine()` 包含所有出现项，`OccurrenceId` 从零计数。`reading_order()` 跳过 `linear="no"` 的项目，保留其余项目的原始顺序。
 - `progression()` 返回 `Default`、`Ltr` 或 `Rtl`。页面推进方向、文字书写方向和手势映射分别处理。
 - `toc()` 按需读取带有 `epub:type="toc"` 的导航，返回标签、嵌套深度、出现序号和可选片段。资源重复出现时，优先选第一个线性出现项。只有非线性出现项时，选其中的第一项。
 
-容器描述、OPF 和导航文档按 UTF-8 XML 处理，禁用 DTD。能读出清单中的字体、SVG 或 MathML 资源路径，不代表已完成字体塑形、图形渲染或公式排版。
+容器描述、OPF 和导航文档按 UTF-8 XML 处理，禁用 DTD。[挂载静态章节](epub-static.md)时，缺件可沿作者声明的 `fallback` 查找替代项，局部缺失记录在 `Chapter.missing`。章节资源可还原 IDPF 混淆字体，选面和塑形见[原生文字行](epub-lines.md)。读取 SVG 或 MathML 资源路径不代表支持其排版。
 
 <a id="pdf"></a>
 
@@ -48,9 +48,9 @@
 | `revisions()` | 沿 `/Prev` 读取交叉引用表或流，检测循环。同一修订中，混合引用的补充流优先于表。 |
 | `entry(n)` | 保留最新修订的条目，包括表示对象已释放的 `Free` 项。旧修订中的同号对象不会重新出现。 |
 | `object((number, generation), cancel)` | 按对象号和生成号读取非流对象，支持从对象流中取出压缩对象。 |
-| `encrypted()` | 表示解析到的 trailer 中存在 `/Encrypt`。核心不提供解密，此时读取对象会返回 `Encrypted`。 |
+| `encrypted()` | 表示解析到的 trailer 中存在 `/Encrypt`。锁定时读取正文对象会返回 `Encrypted`。受支持的 PDF 2.0 单修订 Standard R6（AESV3）文件使用[受保护 `Session` 的独立执行器](pdf-standard.md)。 |
 
-[交叉引用流与对象流解码器](../src/pdf/stream.rs)接受未过滤数据和单一 `FlateDecode`，支持无预测和单通道 8 位 PNG 预测。此范围只针对结构读取，不包含 PDF 页面图像和内容流的通用解码。
+[流解码器](../src/pdf/stream.rs)接受未过滤数据，以及由 `FlateDecode` 和 `ASCII85Decode` 组成的[过滤链](../src/pdf/filters.rs)。`FlateDecode` 支持无预测和单通道 8 位 PNG 预测。解码后的页面内容可用于[路径绘制](pdf-graphics.md)和[文本标记查询](pdf-text.md)，不代表支持完整页面成像。
 
 ### 页面几何
 
@@ -73,7 +73,8 @@
 | EPUB | `expansion_ratio` | 256 | 成员输出大小与压缩大小的最大倍数 |
 | PDF | `revisions` | 64 | 修订链长度 |
 | PDF | `entries` | 250,000 | 跨修订累计的交叉引用条目数，包含被覆盖项。也限制页数和页树遍历。 |
-| PDF | `section_bytes` | 4 MiB | 读取窗口与解码流大小分别受限 |
+| PDF | `section_bytes` | 4 MiB | 分别限制读取窗口、每级过滤器的输入和输出，以及每页的编码数据总量和保留的流字典总量 |
+| PDF | `decoded_bytes` | 16 MiB | 每次读流或读页时各级过滤器的累计输出。未过滤流计一次，重复引用逐次计入 |
 
 出版物解析还单独限制每个 XML 输入为 4 MiB、最多 100,000 个节点，并检查嵌套深度。读取页树时最多沿目标路径处理 64 层分支。上述约束与 `MemorySource::from_file` 的整文件复制上限相互独立。
 

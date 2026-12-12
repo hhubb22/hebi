@@ -68,7 +68,7 @@ rustup run 1.100.1 cargo run --manifest-path target/hebi-inspect/Cargo.toml -- p
 | --- | --- |
 | `Io(NotFound)`、`TooLarge` | 检查工作目录、文件名和大小。先用小样例复测，避免未经预算评估就扩大复制上限。 |
 | `InvalidContainer`、`InvalidPublication` | 分别检查 [OCF 容器](../src/epub.rs)和包文档。确认输入为 EPUB 文件，核对 `mimetype`、`META-INF/container.xml` 与清单资源。 |
-| `Encrypted` | [PDF 解析器](architecture-reference.md#pdf)能识别加密标记，暂不提供解密。改用未加密样例验证页树。 |
+| `Encrypted` | 本例直接读取未加密 PDF。符合 [Standard R6 支持范围](pdf-standard.md)的文件需先通过受保护会话取得许可，再读取页树。 |
 | `Cancelled`、`SourceChanged` | 已取消的令牌不能重用。源变化时放弃旧快照，重新固定版本，再建立阅读位置。 |
 
 ## 从打开到显示

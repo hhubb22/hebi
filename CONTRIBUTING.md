@@ -2,7 +2,7 @@
 
 ## 本地开发
 
-安装 rustup 和宿主链接器。Windows 使用 MSVC 工具链，需要 C++ 构建工具和 Windows SDK。若找不到 `link.exe`，检查这些组件后在开发者 PowerShell 中重试。
+安装 rustup 和宿主链接器。样例校验还需要 Python 3.10+。Windows 使用 MSVC 工具链，需要 C++ 构建工具和 Windows SDK。若找不到 `link.exe`，检查这些组件后在开发者 PowerShell 中重试。
 
 [工具链配置](rust-toolchain.toml)固定 Rust 1.100.1、rustfmt、Clippy 和 `wasm32-unknown-unknown` 标准库。首次构建需要下载未缓存的工具链和依赖。以下命令均在仓库根目录运行。
 
@@ -24,6 +24,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
 cargo test --locked
+python -B scripts/test_verify_m1.py
 cargo build --locked --lib --target wasm32-unknown-unknown
 ```
 
@@ -40,11 +41,11 @@ cargo build --locked --lib --target wasm32-unknown-unknown
 
 ### 可选的外部样例
 
-若已有成套样例，设置以下环境变量后执行 `cargo test --locked -- --include-ignored`。两组都需要准备。确认 EPUB 与 PDF 的重开测试实际执行且没有跳过。
+按[离线样例说明](docs/m1-fixtures.md)准备原件，执行 `python -B scripts/verify_m0.py`。脚本会打包 EPUB 并运行全部 Rust 测试，包括外部对照。若已有打包好的样例，也可设置以下两个环境变量后执行 `cargo test --locked -- --include-ignored`，确认没有跳过外部测试。
 
 | 环境变量 | 目录内容 |
 | --- | --- |
-| `HEBI_EPUB_EXAMPLES` | [W3C 测试集](https://github.com/w3c/epub-tests/tree/3a702f311aab5b22f31fbe47aea2b845cb009f08/tests)中[出版物测试](tests/publication.rs)列出的 7 个用例。每个目录打包为同名 `.epub`，根目录的 `mimetype` 必须最先写入且不压缩。 |
+| `HEBI_EPUB_EXAMPLES` | [W3C 测试集](https://github.com/w3c/epub-tests/tree/3a702f311aab5b22f31fbe47aea2b845cb009f08/tests)中[打包脚本](scripts/verify_m0.py)的 `CASES` 和 `CHAPTER_CONTROLS` 各 7 本。每个目录打包为同名 `.epub`，根目录的 `mimetype` 必须最先写入且不压缩。 |
 | `HEBI_PDF_EXAMPLES` | [PDF Association 样例集](https://github.com/pdf-association/pdf20examples/tree/c20f2c17bfcc4baab7cfe62e70fae64caf14d5fa)的 7 个 PDF 文件，保留原文件名。 |
 
 ## 维护文档
