@@ -1,6 +1,8 @@
 //! Serial opening protocol. The host runs effects after step returns and
 //! binds each open instance to one pinned source handle.
 
+pub mod budget;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,13 +16,13 @@ pub enum State {
     Stale,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct InstanceId {
     session: u64,
     open: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WorkId {
     pub instance: InstanceId,
     sequence: u64,
@@ -47,6 +49,7 @@ pub enum Failure {
     Corrupt,
     Unsupported,
     OverBudget,
+    Cancelled,
     Denied,
 }
 
@@ -67,6 +70,7 @@ pub enum Event {
     },
     Unlock,
     Close,
+    Cancel(WorkId),
     Complete(WorkId, Outcome),
     SourceChanged(InstanceId),
     Revoked {
@@ -200,6 +204,23 @@ impl Session {
                     .checked_add(1)
                     .expect("grant generations exhausted");
                 self.transition(State::Locked, Notice::Locked)
+            }
+            Event::Cancel(id) => {
+                let Some(Effect { stage, .. }) = self.pending.filter(|work| work.id == id) else {
+                    return Output::default();
+                };
+                let next = if stage == Stage::RequestGrant {
+                    State::Locked
+                } else {
+                    State::Failed
+                };
+                self.transition(
+                    next,
+                    Notice::Error {
+                        stage,
+                        reason: Failure::Cancelled,
+                    },
+                )
             }
             Event::Complete(id, outcome) => {
                 let Some(work) = self.pending.filter(|work| work.id == id) else {
