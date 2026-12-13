@@ -8,6 +8,22 @@ use std::sync::{Arc, Mutex};
 
 uniffi::setup_scaffolding!();
 
+// Only instrument the test host. The default library uses its normal allocator.
+#[cfg(feature = "simulator-metrics")]
+#[allow(dead_code)]
+#[path = "../../../tests/eink_replay/meter.rs"]
+mod meter;
+
+/// Peak requested Rust heap bytes since the last reset in the serial simulator suite.
+#[cfg(feature = "simulator-metrics")]
+#[uniffi::export]
+pub fn simulator_heap(reset: bool) -> u64 {
+    if reset {
+        meter::reset();
+    }
+    meter::peaks().0 as u64
+}
+
 const URL: &str = "hebi-reader://book/chapter.html";
 const HTML: &str = r#"<!DOCTYPE html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

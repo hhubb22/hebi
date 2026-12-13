@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZIP_STORED, ZipFile
 
+import m1_matrix
 import native_results
 import verify_m1 as m1
 
@@ -110,6 +111,44 @@ print(json.dumps(dict(case=req['case'], host='web', sha256=hashlib.sha256(data).
         row, = json.loads(result.stdout)["cases"]
         self.assertEqual((row["status"], row["actual"]["pages"]), ("fail", 2))
         self.assertIn("not a reading result", row["error"])
+
+    def test_matrix_rechecks_hits_and_does_not_count_stage_repeats(self):
+        inputs, rows = {}, []
+        for key, name in m1.MAIN.items():
+            expected = self.cases[key]
+            phases = m1.PHASES[Path(name).suffix[1:]]
+            inputs[key] = dict(case=key, sha256="a" * 64, phases=phases, size=123)
+            actual = dict(case=key, sha256="a" * 64, host="web", status="pass", kind="reading",
+                          build="synthetic", frameSha256="b" * 64, firstPaintMs=1.5, readBytes=123,
+                          config=dict(platform="test", backend="stub", permissions="read", input="file",
+                                      viewport=[320, 240], dpr=1, font="test", color="sRGB"),
+                          operation=expected["operation"], screen=expected["screen"],
+                          hits={phase: deepcopy(expected["anchors"]) for phase in phases})
+            rows.append(dict(case=key, sha256="a" * 64, status="pass", actual=actual))
+        report = dict(mode="reading", scope="main", host="web", revisions=self.manifest["revisions"], cases=rows)
+
+        def check():
+            return m1_matrix.check("web", report, self.manifest, inputs)
+
+        self.assertEqual(check()["anchors"], {"epub": 20, "pdf": 20})
+        with self.assertRaises(ValueError):
+            m1_matrix.check("ios", report, self.manifest, inputs)
+        rows.append(rows[0])
+        with self.assertRaises(ValueError):
+            check()
+        rows.pop()
+        rows[-1]["actual"]["build"] = "other"
+        with self.assertRaises(ValueError):
+            check()
+        rows[-1]["actual"]["build"] = "synthetic"
+        for field, value in [("readBytes", 122), ("firstPaintMs", 0), ("firstPaintMs", float("inf"))]:
+            original = rows[0]["actual"][field]
+            rows[0]["actual"][field] = value
+            self.assertIn("rtl", check()["errors"])
+            rows[0]["actual"][field] = original
+        rows[0]["actual"]["hits"]["reopen"].pop()
+        self.assertEqual(check()["status"], "fail")
+        self.assertIn("rtl", check()["errors"])
 
     def test_host_contract(self):
         # Synthesize evidence only in this test, never in the runner.

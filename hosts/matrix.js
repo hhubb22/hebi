@@ -55,8 +55,8 @@ function probe(action, arg) {
   }
   if (action === "ready") return window.loaded;
   if (action === "metrics") return [innerWidth, innerHeight, parseFloat(getComputedStyle(document.body).fontSize)];
-  if (action !== "select") throw Error("unknown probe");
-  if (!document.getElementById("matrix-selection")) {
+  if (action !== "select" && action !== "ink") throw Error("unknown probe");
+  if (action === "select" && !document.getElementById("matrix-selection")) {
     const style = document.createElementNS(document.documentElement.namespaceURI, "style");
     style.id = "matrix-selection";
     style.textContent = "::selection { color: #000; background-color: transparent; }";
@@ -67,6 +67,15 @@ function probe(action, arg) {
   r.setEnd(node(arg.end), arg.end.at(-1));
   const s = getSelection();
   s.removeAllRanges();
+  if (action === "ink") {
+    // UIKit draws native selection handles even with a transparent ::selection.
+    // Sample a clean page before selecting or saving any of its ranges.
+    map.reveal(r);
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const { x, y, width, height } = r.getBoundingClientRect();
+      resolve({ rect: [x, y, width, height], viewport: [innerWidth, innerHeight] });
+    })));
+  }
   s.addRange(r);
   const source = map.read(s.getRangeAt(0));
   if (source.kind !== "source") throw Error("lost selection");

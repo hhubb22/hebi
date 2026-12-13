@@ -14,7 +14,7 @@ const sha = data => createHash("sha256").update(data).digest("hex");
 const sha256 = sha(readFileSync(path));
 const viewport = { width: 1120, height: 780 };
 const hits = {};
-let page, url, firstPaintMs;
+let page, url, firstPaintMs, readBytes;
 
 function observe() {
   if (self !== top) {
@@ -46,7 +46,11 @@ function observe() {
       });
     }
     postMessage(message, ...args) {
-      if (message.command.type === "open") trace.started = performance.now();
+      if (message.command.type === "open") {
+        // The worker reads the entire File with arrayBuffer before opening it.
+        trace.snapshotBytes = message.command.file.size;
+        trace.started = performance.now();
+      }
       super.postMessage(message, ...args);
     }
     terminate() { trace.terminated++; super.terminate(); }
@@ -73,6 +77,7 @@ async function open() {
   await page.setInputFiles("#file", path);
   await ready();
   firstPaintMs ??= await page.evaluate(() => trace.firstPaintMs);
+  readBytes ??= await page.evaluate(() => trace.snapshotBytes);
 }
 
 async function turn(action) {
@@ -186,7 +191,7 @@ try {
     "cfi-map.js", "sidecar.js", "../../target/wasm32-unknown-unknown/release/examples/web_reader.wasm"])
     build.update(readFileSync(new URL(asset, import.meta.url)));
   console.log(JSON.stringify({ host: "web", case: request.case, sha256, status: "pass", kind: "reading",
-    build: build.digest("hex"), frameSha256, firstPaintMs, config: { platform: process.platform,
+    build: build.digest("hex"), frameSha256, firstPaintMs, readBytes, config: { platform: process.platform,
       backend: `${process.env.HEBI_BROWSER || "chromium"} ${browser.version()}`, permissions: "public",
       input: "local file", font: font ?? "Helvetica substitute", color: "sRGB", ...metrics },
     screen, operation, hits, evidence }));

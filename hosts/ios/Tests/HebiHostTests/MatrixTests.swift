@@ -34,17 +34,23 @@ struct MatrixRequest: Decodable {
 }
 
 extension ReadingTests {
-    @MainActor
-    func testNativeMatrix() async throws {
+    private func matrixFolders() throws -> (URL, URL) {
         let bundle = Bundle(for: ReadingTests.self)
         let root = try XCTUnwrap(bundle.resourceURL).appendingPathComponent("fixtures/matrix")
         try XCTSkipUnless(FileManager.default.fileExists(atPath: root.path), "No external matrix")
+        let id = try String(contentsOf: root.appendingPathComponent("run-id"), encoding: .utf8)
+        _ = try XCTUnwrap(UUID(uuidString: id))
+        let output = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("matrix-" + id)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        return (root, output)
+    }
+
+    @MainActor
+    func testNativeMatrix() async throws {
+        let (root, output) = try matrixFolders()
         let requests = try JSONDecoder().decode([MatrixRequest].self, from: Data(contentsOf: root.appendingPathComponent("requests.json")))
         XCTAssertEqual(requests.count, 9)
-        let output = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("matrix-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        print("HEBI_MATRIX=" + output.path)
         let build = digest(try Data(contentsOf: XCTUnwrap(bundle.executableURL)))
         for request in requests {
             do {
@@ -94,7 +100,7 @@ extension ReadingTests {
         var hits = [String: [Record]]()
         let source = try String(contentsOf: root.appendingPathComponent("matrix.js"), encoding: .utf8)
         let late = try Data(contentsOf: root.appendingPathComponent("late.ttf")).base64EncodedString()
-        if web != nil { try await epubActions(book, req, source, &row) }
+        if web != nil { try await epubActions(book, req, source, out, &row) }
         else { try await pdfActions(book, req, out, &row) }
         var savedIndex = book.index
         for phase in req.phases {
@@ -130,7 +136,8 @@ extension ReadingTests {
     }
 
     @MainActor
-    private func epubActions(_ book: ReadingView, _ req: MatrixRequest, _ source: String, _ row: inout Record) async throws {
+    private func epubActions(_ book: ReadingView, _ req: MatrixRequest, _ source: String,
+                             _ out: URL, _ row: inout Record) async throws {
         if req.case == "font" {
             let value = try await probe(book, source, "font") as? Record
             let result = try XCTUnwrap(value)
@@ -186,6 +193,18 @@ extension ReadingTests {
             row["operation"] = ["pages": pages]
         } else {
             row["screen"] = ["columns": try await flow("p:nth-of-type(2)")]
+            var ink = [[[Int]]]()
+            for (index, target) in req.points.enumerated() {
+                XCTAssertEqual(target["occurrence"] as? Int, book.index)
+                let value = try await probe(book, source, "ink", target) as? Record
+                let rect = try XCTUnwrap(value?["rect"] as? [Double])
+                let viewport = try XCTUnwrap(value?["viewport"] as? [Double])
+                let image = try await matrixImage(book)
+                let file = out.appendingPathComponent("ink-\(index).png")
+                try XCTUnwrap(image.pngData()).write(to: file)
+                ink.append(try measureInk(image, rect, viewport[0]))
+            }
+            row["ink"] = ink
         }
     }
 
@@ -194,7 +213,7 @@ extension ReadingTests {
                           _ late: String, _ row: inout Record) async throws -> [Record] {
         let small = phase == "viewport" || phase == "fontLoad"
         book.view.frame.size.width = small ? 245 : 320
-        var output = [Record](), pairs = [String](), ink = [[[Int]]]()
+        var output = [Record](), pairs = [String]()
         var mounted: Int?
         for target in req.points {
             let i = try XCTUnwrap(target["occurrence"] as? Int)
@@ -217,10 +236,6 @@ extension ReadingTests {
             let range = try await book.select()
             if phase == "initial" {
                 if req.case == "orientation" {
-                    let rect = try XCTUnwrap(value?["rect"] as? [Double])
-                    let viewport = try XCTUnwrap(value?["viewport"] as? [Double])
-                    let image = try await matrixImage(book)
-                    ink.append(try measureInk(image, rect, viewport[0]))
                     if output.count % 2 == 0 { pairs.append("") }
                     pairs[pairs.count - 1] += range.text
                 }
@@ -229,8 +244,7 @@ extension ReadingTests {
             XCTAssertTrue(book.marks.contains(range.selection))
             output.append(hit)
         }
-        if !ink.isEmpty {
-            row["ink"] = ink
+        if !pairs.isEmpty {
             row["operation"] = ["selectedPairs": pairs]
         }
         return output
@@ -239,18 +253,38 @@ extension ReadingTests {
 
 extension ReadingTests {
     @MainActor
+    func testNativeHeap() async throws {
+        let (_, output) = try matrixFolders()
+        var samples = [Record]()
+        for (name, last) in [("pkg-spine-progression_rtl.epub", 3), ("race.pdf", 0)] {
+            let baseline = simulatorHeap(reset: true)
+            let book = try await open("matrix/" + name)
+            defer { book.close() }
+            XCTAssertEqual(book.index, 0)
+            for index in [1, 2, last] {
+                try await book.show(index: index)
+                XCTAssertEqual(book.index, index)
+            }
+            let peak = simulatorHeap(reset: false)
+            XCTAssertGreaterThan(peak, baseline)
+            samples.append(["file": name, "baselineBytes": baseline, "peakBytes": peak])
+            try await drain(book)
+        }
+        try JSONSerialization.data(withJSONObject: samples).write(to: output.appendingPathComponent("heap.json"))
+    }
+
+    @MainActor
     func testNativeRace() async throws {
-        let bundle = Bundle(for: ReadingTests.self)
-        try XCTSkipIf(bundle.url(forResource: "race.pdf", withExtension: nil, subdirectory: "fixtures/matrix") == nil)
+        let (_, output) = try matrixFolders()
         let clock = TestClock()
         let reader = try await open("matrix/race.pdf", clock: clock, expires: 60_000)
         defer { reader.close() }
         let range = try await reader.select("Alpha")
         // Queue the real file transaction before replacing the frame, then deliver it late.
         let transaction = AsyncThrowingStream<[BookSelection], Error> { continuation in
-            reader.worker.async { [session = reader.session] in
+            reader.worker.async { [session = reader.session, token = range.token, selection = range.selection] in
                 do {
-                    let saved = try session.highlight(token: range.token, selection: range.selection, nonce: "race-A")
+                    let saved = try session.highlight(token: token, selection: selection, nonce: "race-A")
                     continuation.yield(saved)
                     continuation.finish()
                 } catch { continuation.finish(throwing: error) }
@@ -289,9 +323,11 @@ extension ReadingTests {
         let again = try await open("matrix/race.pdf", clock: clock, expires: 60_000)
         defer { again.close() }
         XCTAssertEqual(again.index, 2)
+        XCTAssertTrue(again.info.restored)
         XCTAssertTrue(again.marks.isEmpty)
         try await again.show(index: 0)
         XCTAssertEqual(again.marks, [range.selection])
+        let count = again.marks.count
         let last = try XCTUnwrap(again.token)
         again.view.isHidden = true
         try again.session.revoke()
@@ -301,5 +337,7 @@ extension ReadingTests {
         do { try await again.show(index: 1); XCTFail("accepted an expired grant") }
         catch ReadingError.Stale {}
         try await drain(again)
+        let result = ["reopenedIndex": again.info.initial, "highlightsOnA": UInt32(count)]
+        try JSONSerialization.data(withJSONObject: result).write(to: output.appendingPathComponent("race.json"))
     }
 }

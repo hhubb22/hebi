@@ -9,6 +9,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
 bindgen = ["uniffi/cli"]
+simulator-metrics = []
 
 [[bin]]
 name = "generate"

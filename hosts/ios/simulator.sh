@@ -13,7 +13,7 @@ case "$(uname -m)" in
 esac
 if [[ ${1:-all} != test ]]; then
     export CARGO_TARGET_DIR="$PWD/target"
-    cargo build --lib --locked
+    cargo build --lib --locked --features simulator-metrics
     cargo run --locked --features bindgen --bin generate -- generate --no-format \
         --language swift --out-dir target/generated target/debug/libhebi_ios.dylib
     mkdir -p Sources/hebi_iosFFI
@@ -21,7 +21,7 @@ if [[ ${1:-all} != test ]]; then
     cp target/generated/hebi_iosFFI.h Sources/hebi_iosFFI/
     cp target/generated/hebi_iosFFI.modulemap Sources/hebi_iosFFI/module.modulemap
     # Keep the host dylib for bindgen, but expose only the archive to XCTest.
-    cargo rustc --locked --lib --target "$target" --crate-type staticlib
+    cargo rustc --locked --lib --features simulator-metrics --target "$target" --crate-type staticlib
     mkdir -p "target/static/$target"
     cp "target/$target/debug/libhebi_ios.a" "target/static/$target/"
 fi
@@ -58,6 +58,8 @@ if [[ ${HEBI_FETCH_FIXTURES:-0} == 1 || -n ${HEBI_MATRIX_INPUTS:-} ]]; then
         python3 -B ../../scripts/native_m1.py "$matrix" --fetch
     fi
     cp ../matrix.js "$matrix/"
+    run_id=$(uuidgen)
+    printf '%s' "$run_id" > "$matrix/run-id"
 fi
 (cd Harness && xcodegen generate)
 status=0
@@ -70,12 +72,13 @@ xcodebuild test -project Harness/HebiHarness.xcodeproj -scheme HebiHarness \
     2>&1 | tee "$results/xcodebuild.log" || status=$?
 
 if [[ -d $matrix ]]; then
-    folder=$(sed -n 's/.*HEBI_MATRIX=.*\/Documents\/\(matrix-[A-Fa-f0-9-]*\).*/\1/p' "$results/xcodebuild.log" | tail -1)
-    [[ $folder == matrix-????????-????-????-????-???????????? ]] || { echo "No current matrix results"; exit 1; }
     container=$(xcrun simctl get_app_container "$SIMULATOR_ID" org.hebi.HebiHarness data)
-    cp -R "$container/Documents/$folder" "$results/matrix"
+    cp -R "$container/Documents/matrix-$run_id" "$results/matrix"
     python3 -B ../../scripts/native_results.py ios "$matrix" "$results/matrix"
     python3 -B ../../scripts/verify_m1.py --external --prepared "$matrix" --host ios \
         --results "$results/matrix/results.json" > "$results/ios.json"
+    # Do not accept a missing or skipped supplemental test.
+    test -s "$results/matrix/race.json"
+    test -s "$results/matrix/heap.json"
 fi
 exit "$status"
