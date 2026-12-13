@@ -2,6 +2,8 @@
 
 本页说明 Hebi 解析器接受的输入、返回的结构和默认限额。打开成功只说明已读取所需结构。按需加载的目录、成员或页面仍可能在访问时失败。
 
+两种[解析模式](compatibility.md)共用下列限额和完整性检查。严格模式保留已支持的历史结构。默认兼容模式另接受 OPF 版本值 `3.0` 两侧的 XML 空白，以及 PDF 最终 `%%EOF` 后按 ASCII 空白去尾时剩下的一个 NUL。坐标和修订摘要始终按原字节计算。
+
 [EPUB 容器与出版物](#epub) · [PDF 引导与页树](#pdf) · [读取上限](#limits) · [错误处理](#errors)
 
 <a id="epub"></a>
@@ -87,6 +89,8 @@
 | `InvalidZip`、`InvalidContainer`、`CorruptMember` | 核对 ZIP 边界、首个成员、容器描述和成员完整性。 |
 | `InvalidPath`、`DuplicatePath`、`MissingMember` | 检查路径大小写、规范化冲突和清单引用。 |
 | `InvalidPublication` | 检查 XML、清单、spine 和导航文档的结构。 |
+| `UnsupportedVersion` | 检查 OPF 版本或 PDF 文件头与目录的版本声明。当前接受 OPF 3.0、PDF 1.0 至 1.7 和 2.0 的版本标记。版本检查通过后仍需逐项检查能力。 |
+| `VersionPadding`、`TrailingNul` | 严格模式分别拒绝 OPF 版本值外的空白和 PDF 末尾的单个 NUL。 |
 | PDF 的 `Bounds`、`Cycle`、`Invalid` | 先核对页索引和偏移单位，再检查修订链、父子引用和对象生成号。 |
 | `LimitExceeded`、`Limit` | 分别核对 EPUB 或 PDF 上限。先定位超限对象，避免无限制地重试或增大预算。 |
 | `Unsupported`、`Encrypted` | 区分不支持的编码、过滤器与加密输入。不要将这些错误视为文件损坏。 |

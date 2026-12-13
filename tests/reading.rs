@@ -4,6 +4,7 @@ mod pdf;
 
 use hebi::{
     access::{AccessError, Grant, Operation, Policy, Provider, Reply},
+    compat::{Cause, Diagnostics, Mode, Options},
     epub::publication::OccurrenceId,
     locator::Revision,
     session::{
@@ -37,13 +38,21 @@ fn pages(last: &str) -> MemorySource {
 const LAST: &str = "<</Type/Page/Parent 2 0 R/Rotate 90>>";
 
 fn probe(src: &dyn ByteSource, outcome: Outcome) -> (BudgetedSession, Document<'_>) {
+    probe_with_options(src, outcome, Options::default())
+}
+
+fn probe_with_options<'a>(
+    src: &'a dyn ByteSource,
+    outcome: Outcome,
+    options: Options<'a>,
+) -> (BudgetedSession, Document<'a>) {
     let mut budget = BudgetedSession::new(128 << 20, BUFFER_LIMIT);
     let start = budget
         .step(Event::Open { source: 9 }, |_| COST)
         .unwrap()
         .effect
         .unwrap();
-    let document = Document::probe(&budget, src).unwrap();
+    let document = Document::probe_with_options(&budget, src, options).unwrap();
     let _ = budget
         .step(Event::Complete(start.id, outcome), |_| COST)
         .unwrap();
@@ -204,9 +213,19 @@ impl Provider for ProviderUntilTen {
 
 #[test]
 fn revocation_or_expiry_between_submission_and_display_locks_every_view() {
-    for explicit in [true, false] {
+    for (mode, explicit) in [
+        (Mode::Strict, true),
+        (Mode::Strict, false),
+        (Mode::Compatible, true),
+        (Mode::Compatible, false),
+    ] {
         let src = pages(LAST);
-        let (mut budget, doc) = probe(&src, Outcome::Protected);
+        let log = Diagnostics::default();
+        let options = Options {
+            mode,
+            diagnostics: Some(&log),
+        };
+        let (mut budget, doc) = probe_with_options(&src, Outcome::Protected, options);
         let request = budget
             .step(Event::Unlock, |_| COST)
             .unwrap()
@@ -262,6 +281,12 @@ fn revocation_or_expiry_between_submission_and_display_locks_every_view() {
         assert_eq!(reader.session().state(), State::Locked);
         assert!(reader.view(id, now).is_none());
         assert!(other.cancellation().check().is_err());
+        assert_eq!(
+            content.read(&other).err(),
+            Some(Error::Read(ReadError::Cancelled))
+        );
+        assert_eq!(log.entries().len(), 1);
+        assert_eq!(log.entries()[0].cause, Cause::Cancelled);
         assert!(!reader.complete(&other, Some((2, 3)), now));
         assert_eq!(reader.reserved().total(), 0);
     }

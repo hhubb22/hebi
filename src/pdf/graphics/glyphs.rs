@@ -3,6 +3,7 @@
 mod layout;
 
 use super::{Bootstrap, Cancellation, DisplayList, MarkedContent, ObjectRef, Page, Point, Result};
+use crate::compat::{Location, Stage};
 use crate::locator::{Anchor, Context, Identity, Locator, PdfPoint, Scope};
 use std::ops::Range;
 
@@ -53,8 +54,13 @@ impl Bootstrap<'_> {
         extraction: Extraction,
         cancel: &Cancellation,
     ) -> Result<(DisplayList, TextLayer)> {
-        self.display_list(page, cancel)?
-            .layout_text(self, page, extraction, cancel)
+        self.display_list(page, cancel)
+            .and_then(|list| list.layout_text(self, page, extraction, cancel))
+            .inspect_err(|error| {
+                let (number, generation) = page.reference;
+                self.options
+                    .reject(Stage::Page, Location::PdfObject(number, generation), error);
+            })
     }
 }
 

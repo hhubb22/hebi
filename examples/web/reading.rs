@@ -1,5 +1,6 @@
 use crate::{receive, reply};
 use hebi::{
+    compat::{self, Cause, Diagnostics, Location, Mode, Options, Stage},
     epub::{cfi::Index, publication::Progression},
     locator::{Anchor, Bias, Context, EpubPoint, Identity, Locator, Resolution},
     pdf::{
@@ -33,6 +34,8 @@ pub use standard::protected;
 pub enum Command {
     Open {
         name: String,
+        #[serde(default)]
+        mode: Mode,
     },
     OpenProtected,
     Unlock {
@@ -185,6 +188,7 @@ impl Book<'_> {
         frame: u32,
         index: usize,
         layout: LayoutOptions,
+        diagnostics: &Diagnostics,
     ) -> Result<(Value, Vec<u8>)> {
         let view = self.view;
         if !self.reader.navigate(view, Navigate::GoTo(index)) {
@@ -211,7 +215,15 @@ impl Book<'_> {
                 let byte = cfi
                     .text()
                     .find(|ch: char| !ch.is_whitespace())
-                    .ok_or("empty chapter")?;
+                    .ok_or_else(|| {
+                        diagnostics.record(
+                            Stage::Chapter,
+                            Location::ReadingOrder(index),
+                            Cause::NoTextAnchor,
+                            compat::Outcome::Rejected,
+                        );
+                        "empty chapter"
+                    })?;
                 let start = cfi.point(byte, Bias::After).ok_or("no text")?;
                 let position = cfi.anchor(&start, None).ok_or("invalid CFI")?;
                 let chapter = self
@@ -360,7 +372,26 @@ fn render_pdf(
     ))
 }
 
-pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
+pub async fn run(name: String, bytes: Vec<u8>, mode: Mode) -> Result<()> {
+    let diagnostics = Diagnostics::default();
+    if let Err(error) = read_book(name, bytes, mode, &diagnostics).await {
+        // Parser errors can contain publication-controlled strings.
+        let entries = diagnostics.entries();
+        let message = entries
+            .last()
+            .filter(|entry| entry.outcome == compat::Outcome::Rejected)
+            .map_or(error.as_str(), |entry| entry.code);
+        reply(json!({"error":message,"diagnostics":diagnostics}), &[]);
+    }
+    Ok(())
+}
+
+async fn read_book(
+    name: String,
+    bytes: Vec<u8>,
+    mode: Mode,
+    diagnostics: &Diagnostics,
+) -> Result<()> {
     let source = MemorySource::new(bytes);
     let mut budget = BudgetedSession::new(256 << 20, 96 << 20);
     let cost = |_| Reservation {
@@ -373,7 +404,11 @@ pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
         .map_err(error)?
         .effect
         .unwrap();
-    let doc = Document::probe(&budget, &source).map_err(error)?;
+    let options = Options {
+        mode,
+        diagnostics: Some(diagnostics),
+    };
+    let doc = Document::probe_with_options(&budget, &source, options).map_err(error)?;
     let _ = budget
         .step(Event::Complete(probe.id, Outcome::Public), cost)
         .map_err(error)?;
@@ -404,7 +439,12 @@ pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
         }
         Root::Pdf(pages) => json!({"format":"pdf","pages":pages.page_count()}),
     };
-    let (Command::Start, image) = receive(json!({"scope":scope,"meta":meta}), vec![]).await else {
+    let (Command::Start, image) = receive(
+        json!({"scope":scope,"meta":meta,"diagnostics":diagnostics}),
+        vec![],
+    )
+    .await
+    else {
         return Err("no storage".into());
     };
     let mut initial = journal(&scope, &image)?;
@@ -437,7 +477,11 @@ pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
                 frame,
                 index,
                 layout,
-            } => book.render(frame, index, layout)?,
+            } => {
+                let (mut body, pixels) = book.render(frame, index, layout, diagnostics)?;
+                body["diagnostics"] = json!(diagnostics);
+                (body, pixels)
+            }
             Command::Confirm { frame } => {
                 let reader = &mut book.reader;
                 let Some(pending) = reader

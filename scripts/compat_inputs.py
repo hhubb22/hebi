@@ -1,0 +1,113 @@
+"""Offline inputs. Reproduce expansion-02 byte for byte, including both ZIP headers."""
+
+import base64
+import io
+import struct
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
+
+
+def pack(files, flags=None):
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as archive:
+        for name in sorted(files, key=lambda path: (path != "mimetype", path)):
+            method = ZIP_STORED if name == "mimetype" else ZIP_DEFLATED
+            info = ZipInfo(name)
+            info.create_system = 3
+            archive.writestr(info, files[name], compress_type=method)
+    data = bytearray(buf.getvalue())
+    if flags:
+        with ZipFile(buf) as archive:
+            offset = archive.start_dir
+            for entry in archive.infolist():
+                if entry.filename in flags:
+                    for field in (offset + 8, entry.header_offset + 6):
+                        struct.pack_into("<H", data, field, flags[entry.filename])
+                offset += 46 + sum(struct.unpack_from("<HHH", data, offset + 28))
+    return bytes(data)
+
+
+def epub(version="3.0", body="<p>Text</p>", flags=None, link="c.xhtml", missing=False):
+    files = {
+        "mimetype": "application/epub+zip",
+        "META-INF/container.xml": (
+            '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="p.opf" media-type="application/oebps-package+xml"/>'
+            '</rootfiles></container>'
+        ),
+        "p.opf": (
+            f'<package xmlns="http://www.idpf.org/2007/opf" version="{version}" unique-identifier="id">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="id">urn:hebi:sample</dc:identifier><dc:title>Probe</dc:title>'
+            '<dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>'
+            '</metadata><manifest><item id="doc" href="c.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="n" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>'
+            '<item id="pic" href="pic.png" media-type="image/png"/></manifest>'
+            '<spine><itemref idref="doc"/></spine></package>'
+        ),
+        "nav.xhtml": (
+            '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+            '<head><title>Index</title></head><body><nav epub:type="toc"><ol><li>'
+            f'<a href="{link}">Probe</a></li></ol></nav></body></html>'
+        ),
+        "c.xhtml": (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Test</title></head>'
+            f'<body>{body}</body></html>'
+        ),
+    }
+    if not missing:
+        files["pic.png"] = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+    return pack(files, flags)
+
+
+def pdf(version="1.7"):
+    data = bytearray(f"%PDF-{version}\n".encode())
+    offsets = []
+    for obj in (
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 80 100]/Resources<<>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+        "<</Length 17>>\nstream\n10 20 30 40 re f\nendstream",
+    ):
+        offsets.append(len(data))
+        data.extend(f"{len(offsets)} 0 obj\n{obj}\nendobj\n".encode())
+    xref = len(data)
+    data.extend(b"xref\n0 5\n0000000000 65535 f\r\n")
+    for offset in offsets:
+        data.extend(f"{offset:010} 00000 n\r\n".encode())
+    data.extend(f"trailer\n<</Size 5/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n".encode())
+    return bytes(data)
+
+
+def synthetic():
+    image = '<img src="pic.png" alt="Cover"/>'
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+           'viewBox="0 0 1 1"><image width="1" height="1" xlink:href="pic.png"/></svg>')
+    text = "<p>Text</p>"
+    return {
+        "text": epub(),
+        "stored-0816": epub(flags={"mimetype": 0x0816}),
+        "deflate-0806": epub(flags={"c.xhtml": 0x0806}),
+        "deflate-0816": epub(flags={"c.xhtml": 0x0816}),
+        "v2-attr": epub(version="2.0"),
+        "bad-link": epub(link="x.xhtml"),
+        "svg-wrapper": epub(body=text + svg),
+        "img-text": epub(body=text + image),
+        "img-only": epub(body=image),
+        "padded-version": epub(version=" 3.0 "),
+        "missing-image": epub(body=text + image, missing=True),
+        "bad-crc": epub().replace(b"application/epub+zip", b"application/epub+ziP", 1),
+        "pdf17": pdf(),
+        "pdf20": pdf("2.0"),
+        "pdf-nul": pdf() + b"\0",
+        "pdf-broken": pdf()[:-6],
+        "pdf-future": pdf("9.9"),
+    }
+
+
+def external(path):
+    if path.is_dir():
+        return pack({f.relative_to(path).as_posix(): f.read_bytes()
+                     for f in path.rglob("*") if f.is_file()})
+    return path.read_bytes()
