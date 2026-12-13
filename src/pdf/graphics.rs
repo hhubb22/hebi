@@ -11,7 +11,7 @@ pub use content::MarkedContent;
 pub use image::Image;
 pub use render::Viewport;
 
-use super::pages::{Object, real};
+use super::pages::{Object, real, real_array};
 use super::{Bootstrap, Budget, Cancellation, Cursor, Error, ObjectRef, Page, Result, Stream};
 use crate::raster::{Affine, FillRule, MAX_COMMANDS, MAX_DASH, PathCommand, Point};
 use std::collections::BTreeMap;
@@ -593,14 +593,7 @@ impl Interpreter<'_, '_> {
 
     fn array<const N: usize>(&mut self, raw: &[u8]) -> Result<[f64; N]> {
         let bytes = self.resolve(raw, None)?;
-        let mut input = Cursor(&bytes);
-        input.expect(b"[")?;
-        let mut values = [0.; N];
-        for value in &mut values {
-            *value = real(&self.resolve(input.value(0)?, None)?)?;
-        }
-        input.expect(b"]")?;
-        Ok(values)
+        real_array(&bytes, |value| self.resolve(value, None))
     }
 }
 

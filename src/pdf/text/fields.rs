@@ -1,5 +1,5 @@
 use super::*;
-use crate::pdf::pages::real;
+use crate::pdf::pages::{real, real_array};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DocumentInfo {
@@ -210,13 +210,7 @@ impl Reader<'_, '_> {
             .filter(|v| v.starts_with(b"/"))
             .ok_or(Error::Invalid)?;
         let coords = self.field(dict, b"/Rect")?.ok_or(Error::Invalid)?;
-        let mut input = Cursor(&coords);
-        input.expect(b"[")?;
-        let mut rect = [0.; 4];
-        for coord in &mut rect {
-            *coord = real(&self.resolve(input.value(0)?)?)?;
-        }
-        input.expect(b"]")?;
+        let rect = real_array(&coords, |value| self.resolve(value))?;
         let mut quads = Vec::new();
         if let Some(points) = self.field(dict, b"/QuadPoints")? {
             let mut input = Cursor(&points);

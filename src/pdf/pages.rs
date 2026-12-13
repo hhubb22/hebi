@@ -44,6 +44,20 @@ pub(super) fn real(token: &[u8]) -> Result<f64> {
         .ok_or(Error::Invalid)
 }
 
+pub(super) fn real_array<const N: usize>(
+    bytes: &[u8],
+    mut resolve: impl FnMut(&[u8]) -> Result<Vec<u8>>,
+) -> Result<[f64; N]> {
+    let mut input = Cursor(bytes);
+    input.expect(b"[")?;
+    let mut values = [0.0; N];
+    for value in &mut values {
+        *value = real(&resolve(input.value(0)?)?)?;
+    }
+    input.expect(b"]")?;
+    Ok(values)
+}
+
 pub(super) enum Object {
     Value(Vec<u8>),
     Stream {
@@ -343,17 +357,8 @@ impl PageTree<'_, '_> {
         cancel: &Cancellation,
     ) -> Result<Page> {
         let resolve = |raw: &[u8]| self.pdf.resolve(raw, cancel);
-        let rectangle = |value: &[u8]| -> Result<[f64; 4]> {
-            let bytes = resolve(value)?;
-            let mut input = Cursor(&bytes);
-            input.expect(b"[")?;
-            let mut coords = [0.0; 4];
-            for coord in &mut coords {
-                *coord = real(&resolve(input.value(0)?)?)?;
-            }
-            input.expect(b"]")?;
-            Ok(coords)
-        };
+        let rectangle =
+            |value: &[u8]| -> Result<[f64; 4]> { real_array(&resolve(value)?, resolve) };
         let media_box = rectangle(&attrs.media.ok_or(Error::Invalid)?)?;
         let crop_box = attrs
             .crop
@@ -400,5 +405,66 @@ mod tests {
         let mut pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
         pdf.limits.section_bytes = 0;
         assert_eq!(pdf.object((1, 0), &cancel), Err(Error::Limit));
+    }
+
+    #[test]
+    fn real_array_parses_direct_values() {
+        let parsed = real_array::<4>(b"[ 0 -1.5 +2.25 612 ]", |raw| Ok(raw.to_vec()));
+        assert_eq!(parsed, Ok([0.0, -1.5, 2.25, 612.0]));
+    }
+
+    #[test]
+    fn real_array_resolves_indirect_elements() {
+        let parsed = real_array::<4>(b"[0 10 0 R 20 0 R 792]", |raw| match raw {
+            b"10 0 R" => Ok(b"12.5".to_vec()),
+            b"20 0 R" => Ok(b"-3.25".to_vec()),
+            other => Ok(other.to_vec()),
+        });
+        assert_eq!(parsed, Ok([0.0, 12.5, -3.25, 792.0]));
+    }
+
+    #[test]
+    fn real_array_rejects_wrong_length() {
+        let direct = |raw: &[u8]| Ok(raw.to_vec());
+        assert_eq!(real_array::<4>(b"[1 2 3]", direct), Err(Error::Invalid));
+        assert_eq!(real_array::<4>(b"[1 2 3 4 5]", direct), Err(Error::Invalid));
+    }
+
+    #[test]
+    fn real_array_rejects_missing_brackets() {
+        let direct = |raw: &[u8]| Ok(raw.to_vec());
+        assert_eq!(real_array::<2>(b"1 2]", direct), Err(Error::Invalid));
+        assert_eq!(real_array::<2>(b"[1 2", direct), Err(Error::Invalid));
+    }
+
+    #[test]
+    fn real_array_rejects_non_finite_numbers() {
+        let direct = |raw: &[u8]| Ok(raw.to_vec());
+        assert_eq!(real_array::<2>(b"[1 NaN]", direct), Err(Error::Invalid));
+        assert_eq!(real_array::<2>(b"[1 inf]", direct), Err(Error::Invalid));
+        let mut overflow = b"[1 ".to_vec();
+        overflow.extend(std::iter::repeat_n(b'9', 400));
+        overflow.push(b']');
+        assert_eq!(real_array::<2>(&overflow, direct), Err(Error::Invalid));
+    }
+
+    #[test]
+    fn real_array_propagates_resolver_errors() {
+        let cases: [fn() -> Error; 4] = [
+            || Error::Invalid,
+            || Error::Cycle,
+            || Error::Limit,
+            || Error::Read(ReadError::Cancelled),
+        ];
+        for make_error in cases {
+            let result = real_array::<2>(b"[1 5 0 R]", |raw| {
+                if raw == b"5 0 R" {
+                    Err(make_error())
+                } else {
+                    Ok(raw.to_vec())
+                }
+            });
+            assert_eq!(result, Err(make_error()));
+        }
     }
 }
