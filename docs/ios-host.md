@@ -28,7 +28,7 @@ bash simulator.sh test
 
 ## 验收与证据
 
-[原离线用例](../hosts/ios/Tests/HebiHostTests/ChapterTests.swift)与[文件阅读用例](../hosts/ios/Tests/HebiHostTests/ReadingTests.swift)共 11 项。只跑离线对照应通过 9 项，明确跳过 RTL 与 offset 两项；[模拟器 CI](../.github/workflows/ios.yml)要求全部通过。终端的 `Test evidence` 指向本次 `target/ios-results.*` 目录，内有 `ChapterTests.xcresult`、`xcodebuild.log`、`platform.txt`（模拟器标识、系统和工具链版本）及 `fixtures.txt`（输入摘要）。CI 将结果目录及测试清单保留 14 天。
+[原离线用例](../hosts/ios/Tests/HebiHostTests/ChapterTests.swift)与[文件阅读用例](../hosts/ios/Tests/HebiHostTests/ReadingTests.swift)共 11 项。另有[全量阅读、保存竞态与堆内存](../hosts/ios/Tests/HebiHostTests/MatrixTests.swift)三项。只跑离线对照应通过 9 项，跳过 5 项。只导入 RTL 与 offset 时应通过 11 项，跳过完整矩阵三项。[模拟器 CI](../.github/workflows/ios.yml)使用联网导入模式。终端的 `Test evidence` 指向本次 `target/ios-results.*` 目录，内有 `ChapterTests.xcresult`、`xcodebuild.log`、`platform.txt`（模拟器标识、系统和工具链版本）及 `fixtures.txt`（输入摘要）。CI 将结果目录及测试清单保留 14 天。
 
 | 用例 | 检查内容 |
 | --- | --- |
@@ -39,10 +39,13 @@ bash simulator.sh test
 | `testTwoPageTurn` | offset 原件只有一页；离线两页 PDF 另验页对象 3→4→3 及像素变化。 |
 | `testSuspendedExpiry` | 对两种格式发送 UIKit 生命周期通知，在后台推进可控时钟，检查恢复时旧表面仍不可见。 |
 | `testSchemeCancellation`、`testCloseDuringNavigation`、`testHandshakeAndLeases` | 验证停止与重入、读取中关闭真实 WebView、过期资源、未知协议、迟到回执、重复归还，以及最终会话执行器、外部租借和预留字节归零。 |
+| `testNativeMatrix` | 对照[九份主样例](m1-fixtures.md#native)，核对 WKWebView 的源范围、重排和字形，以及 [PDF 像素与定位](../hosts/ios/Tests/HebiHostTests/MatrixPDF.swift)。 |
+| `testNativeRace` | 三页文件保存排队，重开后在 C，回 A 核对唯一高亮，检查重复确认、换源、撤权与过期。 |
+| `testNativeHeap` | 在串行测试进程中打开 RTL 和三页 PDF，各跳转三次，记录 Rust 堆峰值。仅模拟器构建脚本启用 `simulator-metrics`。 |
 
-在 Xcode 26.1.1、iPhone 17 Pro、iOS 26.1 模拟器上，按固定提交下载样例后 11 项均通过，无跳过。在 Xcode 中打开结果包，查看 `reopened-rtl`、`reopened-offset` 两份附件，分别核对第三章的 `third` 和 PDF 的 `PDF 2.0` 高亮。
+在 Xcode 26.6、iPhone Air、iOS 26.5 模拟器上，[完整矩阵](m1-acceptance.md)的 14 项测试均通过，无跳过。另按输入清单核对 9 份样例的 40 个独立锚。在 Xcode 中打开结果包，查看 `reopened-rtl`、`reopened-offset` 两份附件，分别核对第三章的 `third` 和 PDF 的 `PDF 2.0` 高亮。
 
-模拟器用例不代表实机挂起、系统快照或性能验证。许可由本地示例提供方发放，不包含商业授权服务、加密出版物解密或脚本隔离认证。两份外部样例不能代替[跨宿主完整矩阵](m1-fixtures.md#接入宿主)。
+模拟器用例不代表实机挂起、系统快照或性能验证。许可由本地示例提供方发放，不包含商业授权服务、加密出版物解密或脚本隔离认证。只导入两份专项样例时仍需另跑[跨宿主完整矩阵](m1-fixtures.md#native)。
 
 ## 视图与缓冲生命周期
 

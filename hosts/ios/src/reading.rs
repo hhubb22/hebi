@@ -765,6 +765,20 @@ impl ReadingSession {
         .unwrap_or(false)
     }
 
+    /// Invalidate the current grant before allowing delivery of any more frame data.
+    pub fn revoke(&self) -> Result<()> {
+        self.call(|book| {
+            let session = book.reader.session();
+            let event = Event::Revoked {
+                instance: session.instance().ok_or(Stale)?,
+                generation: session.generation(),
+            };
+            book.reader.invalidate(event).ok_or(Stale)?;
+            book.chapter = None;
+            Ok(())
+        })
+    }
+
     pub fn close(&self) {
         let _ = self.call(|book| {
             book.reader.invalidate(Event::Close);

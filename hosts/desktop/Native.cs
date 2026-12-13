@@ -76,10 +76,16 @@ static partial class Probe {
         public long header { get; set; }
         public long startxref { get; set; }
         public long physicalXref { get; set; }
+        public double[] matrix { get; set; }
+        public Details details { get; set; }
         public Glyph[] glyphs { get; set; }
     }
 
     sealed class Glyph {
+        public int index { get; set; }
+        public int stream { get; set; }
+        public int? mcid { get; set; }
+        public double[] origin { get; set; }
         public string letter { get; set; }
         public float[][] quad { get; set; }
     }

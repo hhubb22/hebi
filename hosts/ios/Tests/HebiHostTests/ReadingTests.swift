@@ -3,7 +3,7 @@ import UIKit
 import WebKit
 @testable import HebiHost
 
-private final class TestClock: SessionClock, @unchecked Sendable {
+final class TestClock: SessionClock, @unchecked Sendable {
     private let lock = NSLock()
     private var time: UInt64 = 0
     func now() -> UInt64 { lock.withLock { time } }
@@ -22,7 +22,7 @@ private final class SchemeTask: NSObject, WKURLSchemeTask {
 }
 
 final class ReadingTests: XCTestCase {
-    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 
     override func tearDownWithError() throws {
         if FileManager.default.fileExists(atPath: directory.path) {
@@ -30,8 +30,10 @@ final class ReadingTests: XCTestCase {
         }
     }
 
-    private func fixture(_ name: String) throws -> URL {
-        let url = Bundle(for: ReadingTests.self).url(forResource: name, withExtension: nil, subdirectory: "fixtures")
+    func fixture(_ name: String) throws -> URL {
+        let bundle = Bundle(for: ReadingTests.self)
+        let url = bundle.url(forResource: (name as NSString).lastPathComponent, withExtension: nil,
+                             subdirectory: name.contains("/") ? "fixtures/matrix" : "fixtures")
         if name == "rtl.epub" || name == "offset.pdf" {
             try XCTSkipIf(url == nil, "External sample not imported: \(name)")
         }
@@ -39,11 +41,13 @@ final class ReadingTests: XCTestCase {
     }
 
     @MainActor
-    private func open(_ name: String, clock: SessionClock? = nil, expires: UInt64 = .max) async throws -> ReadingView {
+    func open(_ name: String, clock: SessionClock? = nil, expires: UInt64 = .max) async throws -> ReadingView {
         let file = try fixture(name)
         let window = try XCTUnwrap(UIApplication.shared.delegate?.window ?? nil)
+        // A hard-coded top edge can put the reader under the status bar on newer phones.
+        let top = max(60, window.safeAreaLayoutGuide.layoutFrame.minY)
         let book = try await ReadingView.open(file: file, directory: directory,
-            frame: CGRect(x: 0, y: 60, width: 320, height: 480), clock: clock, expires: expires)
+            frame: CGRect(x: 0, y: top, width: 320, height: 480), clock: clock, expires: expires)
         window.addSubview(book.view)
         try await book.show(index: book.index)
         XCTAssertFalse(book.view.isHidden)
@@ -56,7 +60,7 @@ final class ReadingTests: XCTestCase {
     }
 
     @MainActor
-    private func drain(_ book: ReadingView) async throws {
+    func drain(_ book: ReadingView) async throws {
         book.close()
         let usage = try await book.usage()
         XCTAssertEqual(usage, SessionUsage(handles: 0, leases: 0, reserved: 0))
@@ -65,7 +69,7 @@ final class ReadingTests: XCTestCase {
     }
 
     @MainActor
-    private func attachReopened(_ book: ReadingView, name: String) async throws {
+    func matrixImage(_ book: ReadingView) async throws -> UIImage {
         let view = book.view
         XCTAssertNotNil(view.window)
         XCTAssertFalse(view.isHidden)
@@ -90,6 +94,12 @@ final class ReadingTests: XCTestCase {
                 XCTAssertTrue(view.drawHierarchy(in: view.bounds, afterScreenUpdates: true))
             }
         }
+        return image
+    }
+
+    @MainActor
+    func attachReopened(_ book: ReadingView, name: String) async throws {
+        let image = try await matrixImage(book)
         let attachment = XCTAttachment(image: image, quality: .original)
         attachment.name = name
         attachment.lifetime = .keepAlways
