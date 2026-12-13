@@ -23,6 +23,7 @@ pub struct Options<'a> {
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
     Probe,
+    Member,
     LoadRoot,
     Navigation,
     Chapter,
@@ -34,6 +35,11 @@ pub enum Stage {
 pub enum Location {
     Source,
     Container,
+    ZipMember {
+        offset: u64,
+        method: u16,
+        flags: u16,
+    },
     Package,
     Navigation,
     Spine(usize),
@@ -71,6 +77,8 @@ pub enum Severity {
 pub enum Cause {
     Version,
     VersionPadding,
+    DeflateFlags,
+    StoredFlags,
     TrailingNul,
     UnsupportedFeature,
     MediaType,
@@ -96,6 +104,8 @@ impl Cause {
         match self {
             Self::Version => "unsupported_version",
             Self::VersionPadding => "epub_version_padding",
+            Self::DeflateFlags => "epub_deflate_flags",
+            Self::StoredFlags => "epub_stored_flags",
             Self::TrailingNul => "pdf_trailing_nul",
             Self::UnsupportedFeature | Self::MediaType | Self::NoTextAnchor => {
                 "unsupported_feature"
