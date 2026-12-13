@@ -7,7 +7,8 @@ const module = await WebAssembly.compile(readFileSync(process.argv[2]));
 const inputs = JSON.parse(readFileSync(0, "utf8"));
 const layout = { width: 800, height: 600, dpr: 1, zoom: 1, rotation: 0 };
 
-async function run(bytes, mode) {
+async function run(bytes, mode, checkToc) {
+  let navigation;
   const api = (await WebAssembly.instantiate(module)).exports;
   const sha = createHash("sha256").update(bytes).digest("hex");
   for (const command of [
@@ -21,9 +22,12 @@ async function run(bytes, mode) {
     if (command.type === "open" && reply.scope.identity.revision.Stable !== "sha256:" + sha) {
       throw Error("revision mismatch");
     }
+    if (command.type === "open" && checkToc) {
+      navigation = { pages: reply.meta.pages, toc: reply.meta.toc };
+    }
     if (command.type === "render") {
       if (reply.xhtml) {
-        return { stage: "render", result: "xhtml", assets: Object.keys(reply.assets).length, diagnostics };
+        return { stage: "render", result: "xhtml", assets: Object.keys(reply.assets).length, diagnostics, navigation };
       }
       if (reply.page && image?.length === reply.width * reply.height * 4 && image.some(x => x !== 255)) {
         return { stage: "render", result: "pixels", page: reply.page, diagnostics };
@@ -33,9 +37,9 @@ async function run(bytes, mode) {
   }
 }
 
-for (const { id, data, mode } of inputs) {
+for (const { id, data, mode, checkToc } of inputs) {
   try {
-    const observation = await run(Buffer.from(data, "base64"), mode);
+    const observation = await run(Buffer.from(data, "base64"), mode, checkToc);
     console.log(JSON.stringify({ id, mode, ...observation }));
   } catch (e) {
     console.log(JSON.stringify({ id, mode, failure: e.message }));

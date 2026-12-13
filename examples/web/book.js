@@ -104,21 +104,30 @@ function open(file) {
       strip.append(track);
       stage.append(strip);
     }
-    for (let i = 0; i < meta.pages; i++) {
+    // The TOC may target a page more than once, or omit a repeated spine item.
+    const first = new Map();
+    function addLink({ index, label, depth, fragment }) {
       const link = document.createElement("button");
-      link.textContent = meta.toc?.[i] || `第 ${i + 1} 页`;
-      link.onclick = () => { contents(false); render(i); };
+      link.textContent = label || `第 ${index + 1} 页`;
+      if (depth) link.style.paddingInlineStart = `${1 + Math.min(depth, 8)}em`;
+      link.onclick = () => { contents(false); render(index, fragment ? { fragment } : null, link); };
       $("toc").append(link);
+      if (!first.has(index)) first.set(index, link);
+    }
+    book.first = first;
+    meta.toc?.forEach(addLink);
+    for (let i = 0; i < meta.pages; i++) {
+      if (!first.has(i)) addLink({ index: i });
       if (meta.toc) {
         const slot = document.createElement("article");
         slot.style.order = meta.rtl ? -i : i;
         const label = document.createElement("span");
-        label.textContent = link.textContent;
+        label.textContent = first.get(i).textContent;
         slot.append(label);
         track.append(slot);
       }
     }
-    render(meta.index);
+    render(meta.index, meta.focus);
   });
 }
 
@@ -141,9 +150,13 @@ function overlays(result, clear = false) {
   } else book.port.postMessage({ marks: book.marks, clear, restore: book.meta.restored });
 }
 
-function render(index) {
+function render(index, focus, link) {
   const book = active;
   if (!book?.meta || index < 0 || index >= book.meta.pages) return;
+  if (book.index !== index || focus !== undefined) {
+    book.focus = focus;
+    book.link = link ?? book.first.get(index);
+  }
   const frame = ++book.frame;
   const current = () => book === active && frame === book.frame;
   const epub = book.meta.format === "epub";
@@ -177,7 +190,7 @@ function render(index) {
       book.ready = true;
       $("position").value = `${index + 1} / ${book.meta.pages}`;
       $("toc").querySelector("[aria-current]")?.removeAttribute("aria-current");
-      $("toc").children[index].setAttribute("aria-current", "true");
+      book.link.setAttribute("aria-current", "true");
       $("mark").disabled = !book.selection;
       if (book.pdf) pageDetails(book);
       overlays(result);
@@ -188,7 +201,7 @@ function render(index) {
       state.state = "ready";
     });
   };
-  request({ type: "render", frame, index, layout }, ({ diagnostics, ...data }, pixels) => {
+  request({ type: "render", frame, index, layout, focus: book.focus }, ({ diagnostics, ...data }, pixels) => {
     if (!current()) return;
     const entries = diagnostics?.entries ?? [];
     if (entries.some(d => d.outcome === "degraded" &&
@@ -214,7 +227,16 @@ function render(index) {
       let mounted = false;
       port1.onmessage = ({ data }) => {
         if (!current()) return;
-        if (data.type === "shown" && !mounted) { mounted = true; shown(); }
+        if (data.type === "shown" && !mounted) {
+          mounted = true;
+          if (book.focus?.point) {
+            for (const id of data.sections) {
+              const i = book.meta.toc.findIndex(entry => entry.index === index && entry.fragment === id);
+              if (i >= 0) { book.link = $("toc").children[i]; break; }
+            }
+          }
+          shown();
+        }
         if (data.type === "selection") select(data.range && { epub: data.range });
         if (data.type === "key") key(data.key);
       };

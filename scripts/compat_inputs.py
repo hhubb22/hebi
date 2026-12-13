@@ -61,6 +61,58 @@ def epub(version="3.0", body="<p>Text</p>", flags=None, link="c.xhtml", missing=
     return pack(files, flags)
 
 
+def dual_navigation(version="2.0", flags=None):
+    """Put NCX and NAV in deliberate disagreement with each other and the spine."""
+    def chapter(body):
+        return ('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Text</title></head>'
+                f'<body>{body}</body></html>')
+
+    return pack({
+        "mimetype": "application/epub+zip",
+        "META-INF/container.xml": (
+            '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OPS/p.opf" media-type="application/oebps-package+xml"/>'
+            '</rootfiles></container>'
+        ),
+        "OPS/p.opf": (
+            f'<package xmlns="http://www.idpf.org/2007/opf" version="{version}" unique-identifier="uid">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="uid">urn:hebi:dual</dc:identifier><dc:title>Dual</dc:title>'
+            '<dc:language>en</dc:language></metadata><manifest>'
+            '<item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="side" href="side.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="toc" href="index/toc.ncx" media-type="application/x-dtbncx+xml"/>'
+            '<item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>'
+            '</manifest><spine toc="toc"><itemref idref="a"/><itemref idref="side" linear="no"/>'
+            '<itemref idref="b"/><itemref idref="a"/></spine><guide>'
+            '<reference type="cover" href="side.xhtml" title="Cover"/>'
+            '<reference type="text" href="a.xhtml#intro"/>'
+            '<reference type="toc" href="nav.xhtml"/></guide></package>'
+        ),
+        "OPS/index/toc.ncx": (
+            '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
+            '<head><meta name="dtb:uid" content="urn:hebi:dual"/></head>'
+            '<docTitle><text>Dual</text></docTitle><navMap>'
+            '<navPoint id="b"><navLabel><text>NCX second</text></navLabel>'
+            '<content src="../b.xhtml"/></navPoint>'
+            '<navPoint id="a"><navLabel><text>NCX first</text></navLabel>'
+            '<content src="../a.xhtml#intro"/>'
+            '<navPoint id="s"><navLabel><text>NCX section</text></navLabel>'
+            '<content src="../a.xhtml#s%32"/></navPoint></navPoint></navMap></ncx>'
+        ),
+        "OPS/nav.xhtml": chapter(
+            '<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc"><ol>'
+            '<li><a href="a.xhtml#intro">NAV first</a></li>'
+            '<li><a href="b.xhtml">NAV second</a></li></ol></nav>'
+        ),
+        "OPS/a.xhtml": chapter('<h1 id="intro">Text start</h1>' + '<p>Text line</p>' * 42
+                               + '<h2 id="s2">Text section</h2><p>End</p>'),
+        "OPS/b.xhtml": chapter('<p>Text chapter B</p>'),
+        "OPS/side.xhtml": chapter('<p>Side</p>'),
+    }, flags)
+
+
 def pdf(version="1.7"):
     data = bytearray(f"%PDF-{version}\n".encode())
     offsets = []
@@ -87,6 +139,8 @@ def synthetic():
     text = "<p>Text</p>"
     return {
         "text": epub(),
+        "dual-epub2": dual_navigation(),
+        "dual-epub3": dual_navigation("3.0"),
         "stored-0816": epub(flags={"mimetype": 0x0816}),
         "deflate-0806": epub(flags={"c.xhtml": 0x0806}),
         "deflate-0816": epub(flags={"c.xhtml": 0x0816}),

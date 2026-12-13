@@ -33,10 +33,18 @@
   },
   "expected": {
     "text": {"status": "normal", "stage": "render", "result": "xhtml", "assets": 0},
+    "ncx-toc": {"status": "normal", "stage": "render", "result": "xhtml", "assets": 0, "navigation": {"pages": 3, "toc": [
+      {"index": 1, "label": "NCX second", "depth": 0, "fragment": null},
+      {"index": 0, "label": "NCX first", "depth": 0, "fragment": "intro"},
+      {"index": 0, "label": "NCX section", "depth": 1, "fragment": "s2"}
+    ]}},
+    "nav-toc": {"status": "normal", "stage": "render", "result": "xhtml", "assets": 0, "navigation": {"pages": 3, "toc": [
+      {"index": 0, "label": "NAV first", "depth": 0, "fragment": "intro"},
+      {"index": 1, "label": "NAV second", "depth": 0, "fragment": null}
+    ]}},
     "image": {"status": "normal", "stage": "render", "result": "xhtml", "assets": 1},
     "pdf": {"status": "normal", "stage": "render", "result": "pixels", "page": 3},
     "example": {"status": "normal", "stage": "render", "result": "pixels", "page": 4},
-    "zip": {"status": "expected_rejection", "stage": "open", "result": "rejected", "diagnostic": {"stage": "probe", "code": "unsupported_feature", "location": "container", "cause": "unsupported_feature"}},
     "version": {"status": "expected_rejection", "stage": "open", "result": "rejected", "diagnostic": {"stage": "load_root", "code": "unsupported_version", "location": "package", "cause": "version"}},
     "link": {"status": "expected_rejection", "stage": "open", "result": "rejected", "diagnostic": {"stage": "navigation", "code": "invalid_document", "location": "navigation", "cause": "invalid_structure"}},
     "svg": {"status": "expected_rejection", "stage": "render", "result": "rejected", "diagnostic": {"stage": "chapter", "code": "unsupported_feature", "location": {"spine": 0}, "cause": "media_type"}},
@@ -48,7 +56,9 @@
     "future": {"status": "expected_rejection", "stage": "open", "result": "rejected", "diagnostic": {"stage": "probe", "code": "unsupported_version", "location": "pdf_header", "cause": "version"}},
     "trimmed": {"status": "recovered", "stage": "render", "result": "xhtml", "assets": 0, "diagnostic": {"stage": "load_root", "code": "epub_version_padding", "location": "package", "cause": "version_padding"}},
     "unpadded": {"status": "recovered", "stage": "render", "result": "pixels", "page": 3, "diagnostic": {"stage": "probe", "code": "pdf_trailing_nul", "location": "pdf_trailer", "cause": "trailing_nul"}},
-    "missing": {"status": "degraded", "stage": "render", "result": "xhtml", "assets": 0, "diagnostic": {"stage": "chapter", "code": "missing_resource", "location": {"asset": {"spine": 0, "index": 0}}, "cause": "missing_member"}}
+    "missing": {"status": "degraded", "stage": "render", "result": "xhtml", "assets": 0, "diagnostic": {"stage": "chapter", "code": "missing_resource", "location": {"asset": {"spine": 0, "index": 0}}, "cause": "missing_member"}},
+    "package": {"status": "expected_rejection", "stage": "open", "result": "rejected", "diagnostic": {"stage": "load_root", "code": "invalid_document", "location": "package", "cause": "invalid_structure"}},
+    "zip": {"status": "expected_rejection", "stage": "open", "result": "rejected", "diagnostic": {"stage": "probe", "code": "unsupported_feature", "location": "container", "cause": "unsupported_feature"}}
   },
   "cases": {
     "text": {"group": "standard", "version": "EPUB 3", "source": "synthetic", "sha256": "242a08213649712e9b240352fba7673be62e9f3532b9b9d92aa619268f403f9b", "strict": "text", "compatible": "text"},
@@ -56,11 +66,11 @@
     "img-text": {"group": "standard", "version": "EPUB 3", "source": "synthetic", "sha256": "df271f40190473e9eb3055f7f8eb9a75bda0f289a265b5634a2eec80ee875381", "strict": "image", "compatible": "image"},
     "img-only": {"group": "standard", "version": "EPUB 3", "source": "synthetic", "sha256": "e882f789c56276ff2cff59d30713747ab78abd45208a3c5a668769c490fbd8e9", "strict": "no-anchor", "compatible": "no-anchor"},
     "svg-wrapper": {"group": "standard", "version": "EPUB 3", "source": "synthetic", "sha256": "3423f07a80a22488186545206333dfa5dfea9333cdcbe4eb6a26e92be4962732", "strict": "svg", "compatible": "svg"},
-    "epub2-minimal": {"group": "historical", "version": "EPUB 2.0.1", "source": "epubcheck", "path": "epub/epubcheck/src/test/resources/epub2/files/epub/ocf-minimal-valid.epub", "sha256": "e76e6fc329d53225fab98a59a314bcb15afadc2cb9649376cb2a0e8f74c43013", "strict": "version", "compatible": "version"},
-    "epub2-ncx": {"group": "historical", "version": "EPUB 2.0.1", "source": "epubcheck", "path": "epub/epubcheck/src/test/resources/epub2/files/epub/ncx-uid-spaces-valid", "sha256": "5cd161e977872cb7d96d1a85995290b6faf09dc36985defb884b9f4dcf79c80a", "strict": "version", "compatible": "version"},
+    "epub2-minimal": {"group": "historical", "version": "EPUB 2.0.1", "source": "epubcheck", "path": "epub/epubcheck/src/test/resources/epub2/files/epub/ocf-minimal-valid.epub", "sha256": "e76e6fc329d53225fab98a59a314bcb15afadc2cb9649376cb2a0e8f74c43013", "strict": "text", "compatible": "text"},
+    "epub2-ncx": {"group": "historical", "version": "EPUB 2.0.1", "source": "epubcheck", "path": "epub/epubcheck/src/test/resources/epub2/files/epub/ncx-uid-spaces-valid", "sha256": "5cd161e977872cb7d96d1a85995290b6faf09dc36985defb884b9f4dcf79c80a", "strict": "text", "compatible": "text"},
     "backward": {"group": "historical", "version": "OPF 0", "source": "w3c", "path": "epub/epub-tests/tests/pkg-version-backward", "sha256": "6635fae5c5860529c1b919008b7fe3bccc13066b3941d5cd60d1d7ca95d5b0af", "strict": "version", "compatible": "version"},
-    "ncx-missing": {"group": "abnormal", "version": "EPUB 2.0.1", "source": "epubcheck", "path": "epub/epubcheck/src/test/resources/epub2/files/epub/ncx-missing-resource-error", "sha256": "a307b0d958d72a337ec8643de77bcd783baef93390a081cedfd245f97a7adb70", "strict": "version", "compatible": "version"},
-    "v2-attr": {"group": "abnormal", "version": "OPF 2.0 + EPUB 3", "source": "synthetic", "sha256": "d1657d6515f0ead27ef4b4ad3b08ad29f5a4bb72e00e7ce301d4f9d5ba06f01c", "strict": "version", "compatible": "version"},
+    "ncx-missing": {"group": "abnormal", "version": "EPUB 2.0.1", "source": "epubcheck", "path": "epub/epubcheck/src/test/resources/epub2/files/epub/ncx-missing-resource-error", "sha256": "a307b0d958d72a337ec8643de77bcd783baef93390a081cedfd245f97a7adb70", "strict": "link", "compatible": "link"},
+    "v2-attr": {"group": "abnormal", "version": "OPF 2.0 + EPUB 3", "source": "synthetic", "sha256": "d1657d6515f0ead27ef4b4ad3b08ad29f5a4bb72e00e7ce301d4f9d5ba06f01c", "strict": "package", "compatible": "package"},
     "stored-0816": {"group": "abnormal", "version": "EPUB 3", "source": "synthetic", "sha256": "8738cfe5f9dd541596c0af8248c8c38b8a8c2946cfa10431807e1b45a12e2af0", "strict": "zip", "compatible": "zip"},
     "deflate-0816": {"group": "abnormal", "version": "EPUB 3", "source": "synthetic", "sha256": "cc9f9adccebfc2bba9c063c629ee519ce573d32c2023293e9ba8ca6469d62c87", "strict": "zip", "compatible": "zip"},
     "bad-link": {"group": "abnormal", "version": "EPUB 3", "source": "synthetic", "sha256": "565bf1407435143c5b377f7a99c4c21471818ae710e0b9fc3d387780cf5ab8a5", "strict": "link", "compatible": "link"},
@@ -74,6 +84,8 @@
     "pdf-future": {"group": "abnormal", "version": "PDF 9.9", "source": "synthetic", "sha256": "b45e446382b9c8d06571194858f847f021086fa06aa189d1fd1861eee98860d4", "strict": "future", "compatible": "future"},
     "rtl": {"group": "real", "version": "EPUB 3", "source": "w3c", "path": "epub/epub-tests/tests/pkg-spine-progression_rtl", "sha256": "a8d4b9910cf68ef6161a6c4251da4e7a3162a3763116f49160b746c79b76835f", "strict": "text", "compatible": "text"},
     "offset": {"group": "real", "version": "PDF 2.0", "source": "pdf-association", "path": "pdf/pdf20examples/PDF 2.0 with offset start.pdf", "sha256": "a5b92313770f16ba1db649ccdc97d42f7744659c691897538734eebdc1bc9e9a", "strict": "example", "compatible": "example"},
-    "incremental": {"group": "real", "version": "PDF 1.7 → 2.0", "source": "pdf-association", "path": "pdf/pdf20examples/PDF 2.0 via incremental save.pdf", "sha256": "9b25d59d07034634a990e79db6ef82b9f86769d9b94d8d8635f20d06aaec9d18", "strict": "example", "compatible": "example"}
+    "incremental": {"group": "real", "version": "PDF 1.7 → 2.0", "source": "pdf-association", "path": "pdf/pdf20examples/PDF 2.0 via incremental save.pdf", "sha256": "9b25d59d07034634a990e79db6ef82b9f86769d9b94d8d8635f20d06aaec9d18", "strict": "example", "compatible": "example"},
+    "dual-epub2": {"group": "historical", "version": "EPUB 2.0.1", "source": "synthetic", "sha256": "77fb558f4b1af4b8fd7dd75c55539a449b7f49eb5a9dc6eb29167c1da06bf0ab", "strict": "ncx-toc", "compatible": "ncx-toc"},
+    "dual-epub3": {"group": "standard", "version": "EPUB 3", "source": "synthetic", "sha256": "5bc9faa183c3c572cd9c85bd0c08d036bb5ed513b86e1abadb8c87f938c6217e", "strict": "nav-toc", "compatible": "nav-toc"}
   }
 }

@@ -48,6 +48,7 @@ pub enum Command {
         frame: u32,
         index: usize,
         layout: LayoutOptions,
+        focus: Option<Focus>,
     },
     Confirm {
         frame: u32,
@@ -67,6 +68,13 @@ pub enum Command {
     },
     Acknowledge,
     Close,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Focus {
+    Fragment(String),
+    Point(EpubPoint),
 }
 
 #[derive(Deserialize)]
@@ -188,6 +196,7 @@ impl Book<'_> {
         frame: u32,
         index: usize,
         layout: LayoutOptions,
+        focus: Option<Focus>,
         diagnostics: &Diagnostics,
     ) -> Result<(Value, Vec<u8>)> {
         let view = self.view;
@@ -224,8 +233,24 @@ impl Book<'_> {
                         );
                         "empty chapter"
                     })?;
-                let start = cfi.point(byte, Bias::After).ok_or("no text")?;
+                let first = cfi.point(byte, Bias::After).ok_or("no text")?;
+                let start = match focus {
+                    Some(Focus::Fragment(id)) if !id.is_empty() => {
+                        cfi.fragment_point(&id).ok_or_else(|| {
+                            diagnostics.record(
+                                Stage::Navigation,
+                                Location::Navigation,
+                                Cause::InvalidStructure,
+                                compat::Outcome::Rejected,
+                            );
+                            "unknown chapter fragment"
+                        })?
+                    }
+                    Some(Focus::Point(point)) => point,
+                    _ => first.clone(),
+                };
                 let position = cfi.anchor(&start, None).ok_or("invalid CFI")?;
+                let focus = (start != first).then_some(start);
                 let chapter = self
                     .reader
                     .chapter(view, self.chapter.as_ref().unwrap(), 0)
@@ -246,7 +271,7 @@ impl Book<'_> {
                     );
                 }
                 let body = json!({"occurrence":chapter.occurrence.0,"resource":chapter.path,
-                        "xhtml":chapter.xhtml,"texts":texts,"assets":assets,
+                        "xhtml":chapter.xhtml,"texts":texts,"assets":assets,"focus":focus,
                         "viewport":chapter.viewport,"slot":chapter.slot.map(|s|format!("{s:?}")),
                         "spread":format!("{:?}",chapter.spread),
                         "fixed":chapter.layout == hebi::epub::publication::Layout::PrePaginated});
@@ -427,15 +452,16 @@ async fn read_book(
     let meta = match root {
         Root::Epub(book) => {
             let links = book.toc(&Cancellation::default()).map_err(error)?;
-            let labels: std::collections::HashMap<_, _> = links
-                .iter()
-                .map(|link| (link.occurrence.0, &link.label))
-                .collect();
-            let toc: Vec<_> = book
+            let indices: std::collections::HashMap<_, _> = book
                 .reading_order()
-                .map(|item| labels.get(&item.id.0))
+                .enumerate()
+                .map(|(index, item)| (item.id.0, index))
                 .collect();
-            json!({"format":"epub","rtl":book.progression()==Progression::Rtl,"pages":toc.len(),"toc":toc})
+            let toc: Vec<_> = links.iter().filter_map(|link| {
+                let index = indices.get(&link.occurrence.0)?;
+                Some(json!({"index":index, "label":link.label, "depth":link.depth, "fragment":link.fragment}))
+            }).collect();
+            json!({"format":"epub","rtl":book.progression()==Progression::Rtl,"pages":indices.len(),"toc":toc})
         }
         Root::Pdf(pages) => json!({"format":"pdf","pages":pages.page_count()}),
     };
@@ -464,8 +490,12 @@ async fn read_book(
         view,
         chapter: None,
     };
+    let focus = match saved.as_ref().map(|p| &p.anchor) {
+        Some(Anchor::Epub { start, .. }) => Some(json!({"point":start})),
+        _ => None,
+    };
     let mut response = (
-        json!({"index":index,"restored":saved.is_some()}),
+        json!({"index":index,"restored":saved.is_some(),"focus":focus}),
         initial.image().map_err(error)?,
     );
     drop(initial);
@@ -477,8 +507,9 @@ async fn read_book(
                 frame,
                 index,
                 layout,
+                focus,
             } => {
-                let (mut body, pixels) = book.render(frame, index, layout, diagnostics)?;
+                let (mut body, pixels) = book.render(frame, index, layout, focus, diagnostics)?;
                 body["diagnostics"] = json!(diagnostics);
                 (body, pixels)
             }
