@@ -227,7 +227,7 @@ fn rootfile(bytes: &[u8]) -> Result<String> {
     }
     // full-path is a literal OCF member name, not an href.
     let path = attr(first, "full-path")?;
-    if path.contains('\\') || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+    if !super::is_valid_relative_path(path) {
         return Err(Error::InvalidPath);
     }
     Ok(path.to_owned())
@@ -594,6 +594,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(file, "first%20.opf");
+        for invalid in [
+            "a\\b.opf",
+            "/a.opf",
+            "a/",
+            "a//b.opf",
+            ".",
+            "..",
+            "a/./b.opf",
+            "a/../b.opf",
+        ] {
+            let xml = format!(
+                r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                <rootfiles>
+                 <rootfile full-path="{invalid}" media-type="application/oebps-package+xml"/>
+                </rootfiles></container>"#
+            );
+            assert_eq!(
+                rootfile(xml.as_bytes()),
+                Err(Error::InvalidPath),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

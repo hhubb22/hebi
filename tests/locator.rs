@@ -189,6 +189,31 @@ fn reject_malformed_v1_and_retain_unknown_versions_without_parsing() {
         Locator::decode(&[b"HLOC\x01\x00".as_slice(), &bytes].concat()),
         Err(Error::Invalid)
     );
+    for invalid in [
+        "",
+        "a\\b.xhtml",
+        "/a.xhtml",
+        "a/",
+        "a//b.xhtml",
+        ".",
+        "..",
+        "a/./b.xhtml",
+        "a/../b.xhtml",
+    ] {
+        let mut bad_start = epub(0);
+        if let Anchor::Epub { start, .. } = &mut bad_start.anchor {
+            start.resource = invalid.into();
+        }
+        assert_eq!(bad_start.encode(), Err(Error::Invalid), "{invalid}");
+
+        let mut bad_end = epub(0);
+        if let Anchor::Epub { start, end, .. } = &mut bad_end.anchor {
+            let mut end_point = start.clone();
+            end_point.resource = invalid.into();
+            *end = Some(end_point);
+        }
+        assert_eq!(bad_end.encode(), Err(Error::Invalid), "{invalid}");
+    }
 }
 
 #[test]

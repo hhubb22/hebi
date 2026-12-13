@@ -1,6 +1,6 @@
 //! PDF stream filters shared by bootstrap, page content and resource reads.
 use super::*;
-use flate2::{Decompress, FlushDecompress, Status};
+use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus, inflate::stream::InflateState};
 
 fn stages(value: Option<&[u8]>) -> Result<Vec<&[u8]>> {
     let Some(value) = value.filter(|v| *v != b"null") else {
@@ -93,29 +93,37 @@ fn append(out: &mut Vec<u8>, bytes: &[u8], cap: usize) -> Result<()> {
 }
 
 fn inflate(input: &[u8], cap: usize, cancel: &Cancellation) -> Result<Vec<u8>> {
-    let mut decoder = Decompress::new(true);
+    let mut state = InflateState::new_boxed(DataFormat::Zlib);
     let mut out = Vec::new();
     let mut buf = [0; 8192];
+    let mut total_in = 0;
     loop {
         cancel.check()?;
-        let start = decoder.total_in() as usize;
-        let end = input.len().min(start + buf.len());
-        let before = decoder.total_out();
+        let end = input.len().min(total_in + buf.len());
         // Allow a one-byte probe at the exact limit so the decoder can still
         // verify the checksum and report StreamEnd without appending more data.
         let size = buf.len().min((cap - out.len()).saturating_add(1));
-        let status = decoder
-            .decompress(&input[start..end], &mut buf[..size], FlushDecompress::None)
-            .map_err(|_| Error::Invalid)?;
-        let count = (decoder.total_out() - before) as usize;
+        let result = miniz_oxide::inflate::stream::inflate(
+            &mut state,
+            &input[total_in..end],
+            &mut buf[..size],
+            MZFlush::None,
+        );
+        let done = match result.status {
+            Ok(MZStatus::Ok) | Err(MZError::Buf) => false,
+            Ok(MZStatus::StreamEnd) => true,
+            Ok(MZStatus::NeedDict) | Err(_) => return Err(Error::Invalid),
+        };
+        total_in += result.bytes_consumed;
+        let count = result.bytes_written;
         append(&mut out, &buf[..count], cap)?;
-        if status == Status::StreamEnd {
-            if decoder.total_in() != input.len() as u64 {
+        if done {
+            if total_in != input.len() {
                 return Err(Error::Invalid);
             }
             return Ok(out);
         }
-        if count == 0 && decoder.total_in() as usize == start {
+        if count == 0 && result.bytes_consumed == 0 {
             return Err(Error::Invalid);
         }
     }
