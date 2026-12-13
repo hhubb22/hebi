@@ -396,6 +396,7 @@ name = "hebi_ios"
 version = "0.1.0"
 dependencies = [
  "hebi",
+ "serde_json",
  "thiserror",
  "uniffi",
 ]
