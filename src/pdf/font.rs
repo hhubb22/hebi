@@ -259,7 +259,7 @@ impl Reader<'_, '_> {
         ) {
             (_, _, _, Some(_)) => return Err(Error::Unsupported),
             (true, Some(raw), None, None) | (false, None, Some(raw), None) => {
-                let id = pages::reference(&mut Cursor(raw))?;
+                let id = Cursor(raw).reference()?;
                 Some(self.pdf.stream(id, self.cancel)?)
             }
             (true, None, None, None) if base == b"/Helvetica" => None,

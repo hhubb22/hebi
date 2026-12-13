@@ -157,7 +157,7 @@ impl Interpreter<'_, '_> {
                 }
                 self.cancel.check()?;
                 let raw = groups.value(0)?;
-                let id = reference(&mut Cursor(raw))?;
+                let id = Cursor(raw).reference()?;
                 if let Some(on) = override_state {
                     *layers.get_mut(&id).ok_or(Error::Invalid)? = on;
                     continue;
@@ -202,7 +202,7 @@ impl Interpreter<'_, '_> {
         let mut visible = all;
         loop {
             self.cancel.check()?;
-            let id = reference(&mut input)?;
+            let id = input.reference()?;
             let on = *layers.get(&id).ok_or(Error::Invalid)?;
             visible = if all {
                 visible && on == desired

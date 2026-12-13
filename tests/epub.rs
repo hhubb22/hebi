@@ -1,4 +1,3 @@
-use flate2::{Compression, write::DeflateEncoder};
 use hebi::{
     access::{AccessError, AccessLease, Grant, Operation, Policy, Provider, Reply},
     epub::{
@@ -9,7 +8,7 @@ use hebi::{
     session::{Event, InstanceId, Notice, Outcome, Session},
     source::{ByteSource, Cancellation, MemorySource, ReadError},
 };
-use std::{cell::RefCell, io::Write, ops::Range};
+use std::{cell::RefCell, ops::Range};
 
 const XML: &str = "META-INF/container.xml";
 const CHAPTER: &str = "EPUB/chapter.xhtml";
@@ -45,9 +44,7 @@ fn archive(members: &[(&str, &[u8])], wide: bool) -> Vec<u8> {
         let compressed = index > 0;
         let zip64 = wide && compressed;
         let packed = if compressed {
-            let mut deflater = DeflateEncoder::new(Vec::new(), Compression::default());
-            deflater.write_all(bytes).unwrap();
-            deflater.finish().unwrap()
+            miniz_oxide::deflate::compress_to_vec(bytes, 6)
         } else {
             bytes.to_vec()
         };

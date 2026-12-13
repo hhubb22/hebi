@@ -176,19 +176,19 @@ impl<'a> Bootstrap<'a> {
             if pdf.root.is_none()
                 && let Some(value) = trailer.get(b"/Root")
             {
-                pdf.root = Some(pages::reference(&mut Cursor(value))?);
+                pdf.root = Some(Cursor(value).reference()?);
             }
             if !info_seen && let Some(value) = trailer.get(b"/Info") {
                 info_seen = true;
                 if value != b"null" {
-                    pdf.info = Some(pages::reference(&mut Cursor(value))?);
+                    pdf.info = Some(Cursor(value).reference()?);
                 }
             }
             if let Some(value) = trailer.get(b"/Encrypt") {
                 // Any encryption declaration locks the document. Only a direct
                 // reference in a single, non-hybrid revision is eligible for R6.
                 let id = if trailer.get(b"/XRefStm").is_none() {
-                    pages::reference(&mut Cursor(value)).ok()
+                    Cursor(value).reference().ok()
                 } else {
                     None
                 };

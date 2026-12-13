@@ -1,5 +1,5 @@
 use super::*;
-use pages::{Object, reference};
+use pages::Object;
 use std::collections::HashMap;
 
 const OBJSTM_PROBE_BYTES: u64 = 4096;
@@ -359,7 +359,7 @@ impl Bootstrap<'_> {
         let array = if contents == b"null" || contents.starts_with(b"[") {
             contents
         } else {
-            let id = reference(&mut Cursor(contents))?;
+            let id = Cursor(contents).reference()?;
             match self.read_object(id, &mut budget, cancel)? {
                 stream @ Object::Stream { .. } => {
                     return Ok(vec![self.decode_stream(id, stream, &mut budget, cancel)?]);
@@ -386,7 +386,7 @@ impl Bootstrap<'_> {
             if streams.len() >= self.limits.entries {
                 return Err(Error::Limit);
             }
-            let id = reference(&mut input)?;
+            let id = input.reference()?;
             let stream = self.read_object(id, &mut budget, cancel)?;
             streams.push(self.decode_stream(id, stream, &mut budget, cancel)?);
         }
