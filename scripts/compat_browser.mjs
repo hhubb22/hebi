@@ -70,7 +70,7 @@ async function checkImages(page, file) {
 }
 
 async function checkIsolation(page, file) {
-  const menu = page.locator("#toc button");
+  const menu = page.locator("#toc nav button");
   assert.deepEqual(await menu.allTextContents(), ["NCX second", "NCX first", "NCX section", "第 3 页"]);
   async function expect(state, index) {
     await page.waitForFunction(s => document.body.dataset.state === s, state);
@@ -106,7 +106,7 @@ async function checkIsolation(page, file) {
 
 async function checkNavigation(page, id, file) {
   const ncx = id === "dual-epub2";
-  const menu = page.locator("#toc button");
+  const menu = page.locator("#toc nav button");
   const labels = await menu.allTextContents();
   assert.deepEqual(labels, ncx ? ["NCX second", "NCX first", "NCX section", "第 3 页"]
                                : ["NAV first", "NAV second", "第 3 页"]);

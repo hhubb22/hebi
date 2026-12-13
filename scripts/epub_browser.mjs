@@ -59,7 +59,7 @@ async function check(page, url) {
   await page.setInputFiles("#file", file);
   await image(await ready(0));
   if (missing) assert.match(await page.textContent("#notice"), /目录/);
-  const menu = page.locator("#toc button");
+  const menu = page.locator("#toc nav button");
   const extra = pages.flatMap((_, index) => toc.some(t => t.index === index) ? [] : [index]);
   const labels = toc.map(t => t.label).concat(extra.map(i => "第 " + (i + 1) + " 页"));
   assert.deepEqual(await menu.allTextContents(), labels);

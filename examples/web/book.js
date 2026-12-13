@@ -7,10 +7,114 @@ function notice(text, warning = false) {
   $("notice").dataset.warning = warning;
 }
 
-function contents(open) {
-  if (open) $("detail")?.remove();
-  $("toc").hidden = !open;
-  $("contents").setAttribute("aria-expanded", String(open));
+const modalDialogs = new Set();
+const FOCUSABLE = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+function restoreFocusTarget(trigger) {
+  if (trigger?.isConnected && !trigger.disabled && trigger.getClientRects().length) return trigger;
+  const contentsButton = $("contents");
+  if (contentsButton?.isConnected && !contentsButton.disabled && contentsButton.getClientRects().length) {
+    return contentsButton;
+  }
+  return stage;
+}
+
+function createModalDialog(dialog, { closeButton, onOpen, onClose } = {}) {
+  let trigger = null;
+  let restoreOnClose = true;
+  let openState = false;
+
+  function finishClose() {
+    if (dialog.open || !openState) return;
+    openState = false;
+    const savedTrigger = trigger;
+    const shouldRestore = restoreOnClose;
+    trigger = null;
+    restoreOnClose = true;
+    onClose?.();
+    if (shouldRestore) restoreFocusTarget(savedTrigger)?.focus({ preventScroll: true });
+  }
+
+  const controller = {
+    isOpen: () => dialog.open,
+    open({ trigger: opener = document.activeElement, focusTarget } = {}) {
+      for (const other of modalDialogs) {
+        if (other !== controller && other.isOpen()) other.close({ restoreFocus: false });
+      }
+      trigger = opener;
+      restoreOnClose = true;
+      openState = true;
+      if (!dialog.open) dialog.showModal();
+      onOpen?.();
+      const target = typeof focusTarget === "function" ? focusTarget() : focusTarget;
+      (target || closeButton)?.focus();
+    },
+    close({ restoreFocus = true } = {}) {
+      if (!dialog.open && !openState) return;
+      restoreOnClose = restoreFocus;
+      if (dialog.open) dialog.close();
+      finishClose();
+    },
+  };
+
+  closeButton?.addEventListener("click", () => controller.close());
+  dialog.addEventListener("click", event => {
+    if (event.target === dialog) controller.close();
+  });
+  dialog.addEventListener("keydown", event => {
+    if (event.key !== "Tab") return;
+    const focusable = Array.from(dialog.querySelectorAll(FOCUSABLE))
+      .filter(el => el.getClientRects().length > 0);
+    if (!focusable.length) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (event.shiftKey) {
+      if (document.activeElement === first || !dialog.contains(document.activeElement)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (document.activeElement === last || !dialog.contains(document.activeElement)) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    controller.close({ restoreFocus: true });
+  });
+  dialog.addEventListener("close", finishClose);
+
+  modalDialogs.add(controller);
+  return controller;
+}
+
+const tocDialog = createModalDialog($("toc"), {
+  closeButton: $("toc-close"),
+  onOpen: () => $("contents").setAttribute("aria-expanded", "true"),
+  onClose: () => $("contents").setAttribute("aria-expanded", "false"),
+});
+
+const detailDialog = createModalDialog($("detail"), {
+  closeButton: $("detail-close"),
+  onClose: () => {
+    $("detail-title").textContent = "";
+    $("detail-body").replaceChildren();
+  },
+});
+
+const hasOpenModal = () => Array.from(modalDialogs).some(dialog => dialog.isOpen());
+
+function contents(open, options) {
+  if (open) {
+    tocDialog.open({
+      trigger: $("contents"),
+      focusTarget: () => $("toc-nav").querySelector('[aria-current="true"]') || $("toc-close"),
+    });
+  } else {
+    tocDialog.close(options);
+  }
 }
 
 function closeBook(failed = false) {
@@ -35,10 +139,11 @@ function closeBook(failed = false) {
   }
   delete state.format;
   state.state = failed ? "error" : "idle";
-  $("detail")?.remove();
+  detailDialog.close({ restoreFocus: false });
   stage.replaceChildren();
-  contents(false);
-  $("toc").replaceChildren();
+  contents(false, { restoreFocus: false });
+  $("toc-list").replaceChildren();
+  $("outline")?.remove();
   $("query").value = $("title").textContent = $("position").value = $("stats").textContent = "";
   $("headline").textContent = failed ? "无法打开文档" : "打开一本书";
   $("hint").textContent = failed ? "请检查文件是否完整，或选择其他未加密的 EPUB 或 PDF。" : "将 EPUB 或 PDF 拖到这里，或从设备中选择。";
@@ -108,10 +213,15 @@ function open(file) {
     const first = new Map();
     function addLink({ index, label, depth, fragment }) {
       const link = document.createElement("button");
+      link.type = "button";
       link.textContent = label || `第 ${index + 1} 页`;
       if (depth) link.style.paddingInlineStart = `${1 + Math.min(depth, 8)}em`;
-      link.onclick = () => { contents(false); render(index, fragment ? { fragment } : null, link); };
-      $("toc").append(link);
+      link.onclick = () => {
+        contents(false, { restoreFocus: false });
+        stage.focus({ preventScroll: true });
+        render(index, fragment ? { fragment } : null, link);
+      };
+      $("toc-list").append(link);
       if (!first.has(index)) first.set(index, link);
     }
     book.first = first;
@@ -119,7 +229,7 @@ function open(file) {
     if (meta.tocSource === "spine") {
       const label = document.createElement("p");
       label.textContent = "目录不可用，以下按阅读顺序列出。";
-      $("toc").prepend(label);
+      $("toc-list").prepend(label);
     }
     for (let i = 0; i < meta.pages; i++) {
       if (!first.has(i)) addLink({ index: i });
@@ -167,9 +277,9 @@ function render(index, focus, link) {
   const frame = ++book.frame;
   const current = () => book === active && frame === book.frame;
   const epub = book.meta.format === "epub";
-  $("detail")?.remove();
   $("outline")?.remove();
   $("page")?.querySelectorAll(".region").forEach(button => button.remove());
+  detailDialog.close();
   book.port?.close();
   book.port = book.pdf = null;
   book.ready = false;
@@ -190,7 +300,7 @@ function render(index, focus, link) {
     dpr: devicePixelRatio, zoom: book.zoom, rotation: book.rotation };
   function updatePosition() {
     $("position").value = `${index + 1} / ${book.meta.pages}`;
-    $("toc").querySelector("[aria-current]")?.removeAttribute("aria-current");
+    $("toc-list").querySelector("[aria-current]")?.removeAttribute("aria-current");
     book.link.setAttribute("aria-current", "true");
   }
   function unavailable(message) {
@@ -292,7 +402,7 @@ function render(index, focus, link) {
           if (book.focus?.point) {
             for (const id of data.sections) {
               const i = book.meta.toc.findIndex(entry => entry.index === index && entry.fragment === id);
-              if (i >= 0) { book.link = $("toc").querySelectorAll("button")[i]; break; }
+              if (i >= 0) { book.link = $("toc-list").querySelectorAll("button")[i]; break; }
             }
           }
           shown();
@@ -353,9 +463,11 @@ function pageDetails(book) {
     list.textContent = "本页目录";
     for (const entry of details.outline) {
       const link = document.createElement("button");
+      link.type = "button";
       link.textContent = entry.text;
       link.onclick = () => {
-        contents(false);
+        contents(false, { restoreFocus: false });
+        stage.focus({ preventScroll: true });
         select(null);
         $("destination")?.remove();
         const [x, y] = project(entry.xyz);
@@ -370,7 +482,7 @@ function pageDetails(book) {
       };
       list.append(link);
     }
-    $("toc").append(list);
+    $("toc-nav").append(list);
   }
   // Keep the hit area in the same transformed quadrilateral as the pixels.
   function region(quad, entry, label) {
@@ -380,6 +492,7 @@ function pageDetails(book) {
     const w = Math.max(...xs) - left, h = Math.max(...ys) - top;
     if (!w || !h) return;
     const button = document.createElement("button");
+    button.type = "button";
     button.className = "region";
     button.setAttribute("aria-label", entry.alt || label);
     button.title = label;
@@ -388,24 +501,16 @@ function pageDetails(book) {
     button.onclick = () => {
       select(null);
       $("destination")?.remove();
-      $("detail")?.remove();
-      const card = document.createElement("aside");
-      card.id = "detail";
-      card.setAttribute("role", "status");
-      const close = document.createElement("button");
-      close.setAttribute("aria-label", "关闭详情");
-      close.textContent = "×";
-      close.onclick = () => { card.remove(); button.focus(); };
-      const title = document.createElement("strong");
-      title.textContent = label;
-      card.append(close, title);
+      $("detail-title").textContent = label;
+      const body = $("detail-body");
+      body.replaceChildren();
       for (const value of [entry.text, entry.alt]) {
         if (!value) continue;
         const line = document.createElement("p");
         line.textContent = value;
-        card.append(line);
+        body.append(line);
       }
-      $("reader").append(card);
+      detailDialog.open({ trigger: button, focusTarget: () => $("detail-close") });
     };
     page.append(button);
   }
@@ -445,7 +550,7 @@ function drawOverlay() {
 
 function lookup(command) {
   if (!active?.ready || !active.pdf) return;
-  $("detail")?.remove();
+  detailDialog.close({ restoreFocus: false });
   $("destination")?.remove();
   const frame = active.frame;
   request({ ...command, frame }, ({ range, matches }) => {
@@ -484,8 +589,7 @@ for (const [name, step] of [["less", -1], ["more", 1]]) {
 }
 $("prev").onclick = () => render(active.index - 1);
 $("next").onclick = () => render(active.index + 1);
-$("contents").onclick = () => contents($("toc").hidden);
-stage.addEventListener("pointerdown", () => contents(false));
+$("contents").onclick = () => contents(!tocDialog.isOpen());
 $("close").onclick = () => closeBook();
 $("open").onclick = $("another").onclick = () => $("file").click();
 $("file").onchange = e => { open(e.target.files[0]); e.target.value = ""; };
@@ -493,10 +597,8 @@ window.addEventListener("dragover", e => e.preventDefault());
 window.addEventListener("drop", e => { e.preventDefault(); open(e.dataTransfer.files[0]); });
 window.addEventListener("pagehide", () => closeBook());
 function key(key) {
-  if (!active?.meta) return;
+  if (!active?.meta || hasOpenModal()) return;
   if (key === "Escape") {
-    contents(false);
-    $("detail")?.remove();
     $("destination")?.remove();
   }
   if (key === "ArrowLeft" || key === "ArrowRight") {

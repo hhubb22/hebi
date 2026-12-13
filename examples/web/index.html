@@ -45,14 +45,33 @@
         <button id="rotate" class="pdf" aria-label="顺时针旋转" title="顺时针旋转"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 7M20 5v6h-6"/></svg></button>
         <button id="mark" disabled><svg viewBox="0 0 24 24"><path d="M8 13 18 3l4 4-10 10Zm1 2-5 4h5l2-3M3 22h16"/></svg>高亮</button>
       </div>
-      <div id="stage"></div>
+      <div id="stage" tabindex="-1"></div>
       <footer>
         <div id="stats"></div>
         <div id="turn"><button id="prev" aria-label="上一页"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>上一页</button><output id="position"></output><button id="next" aria-label="下一页">下一页<svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></div>
         <div id="notice" role="status"></div>
       </footer>
     </section>
-    <nav id="toc" aria-label="目录" hidden></nav>
+    <dialog id="toc" aria-labelledby="toc-title">
+      <div class="dialog-panel">
+        <div class="dialog-header">
+          <h2 id="toc-title">目录</h2>
+          <button id="toc-close" type="button" aria-label="关闭目录">×</button>
+        </div>
+        <nav id="toc-nav" aria-label="目录">
+          <div id="toc-list"></div>
+        </nav>
+      </div>
+    </dialog>
+    <dialog id="detail" aria-labelledby="detail-title">
+      <div class="dialog-panel">
+        <div class="dialog-header">
+          <h2 id="detail-title"></h2>
+          <button id="detail-close" type="button" aria-label="关闭详情">×</button>
+        </div>
+        <div id="detail-body"></div>
+      </div>
+    </dialog>
   </main>
 </body>
 </html>
