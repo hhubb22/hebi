@@ -72,6 +72,10 @@ xcodebuild test -project Harness/HebiHarness.xcodeproj -scheme HebiHarness \
     2>&1 | tee "$results/xcodebuild.log" || status=$?
 
 if [[ -d $matrix ]]; then
+    # Preserve a compiler or provisioning failure if XCTest never ran.
+    if [[ $status != 0 ]] && ! grep -q "testNativeMatrix.*started" "$results/xcodebuild.log"; then
+        exit "$status"
+    fi
     container=$(xcrun simctl get_app_container "$SIMULATOR_ID" org.hebi.HebiHarness data)
     cp -R "$container/Documents/matrix-$run_id" "$results/matrix"
     python3 -B ../../scripts/native_results.py ios "$matrix" "$results/matrix"

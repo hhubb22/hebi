@@ -51,7 +51,8 @@ extension ReadingTests {
         let (root, output) = try matrixFolders()
         let requests = try JSONDecoder().decode([MatrixRequest].self, from: Data(contentsOf: root.appendingPathComponent("requests.json")))
         XCTAssertEqual(requests.count, 9)
-        let build = digest(try Data(contentsOf: XCTUnwrap(bundle.executableURL)))
+        let executable = try XCTUnwrap(Bundle(for: ReadingTests.self).executableURL)
+        let build = digest(try Data(contentsOf: executable))
         for request in requests {
             do {
                 try await measure(request, root, output, build)
