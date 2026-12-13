@@ -1,6 +1,7 @@
 //! Range-based access to an EPUB OCF container. Paths are case-sensitive
 //! UTF-8 member names, never URLs or native filesystem paths.
 
+use crate::compat::{Cause, Location, Options, Stage};
 use crate::source::{ByteSource, Cancellation, ReadError, checked_range};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus, inflate::stream::InflateState};
 use std::collections::BTreeMap;
@@ -19,6 +20,8 @@ pub enum Error {
     Source(ReadError),
     InvalidZip,
     Unsupported,
+    UnsupportedVersion,
+    VersionPadding,
     UnsupportedEncryption,
     InvalidPath,
     DuplicatePath,
@@ -27,6 +30,24 @@ pub enum Error {
     MissingMember,
     LimitExceeded,
     CorruptMember,
+}
+
+impl From<&Error> for Cause {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::Source(e) => e.into(),
+            Error::InvalidZip | Error::InvalidContainer | Error::InvalidPublication => {
+                Self::InvalidStructure
+            }
+            Error::UnsupportedVersion => Self::Version,
+            Error::VersionPadding => Self::VersionPadding,
+            Error::Unsupported | Error::UnsupportedEncryption => Self::UnsupportedFeature,
+            Error::DuplicatePath | Error::InvalidPath => Self::InvalidPath,
+            Error::MissingMember => Self::MissingMember,
+            Error::LimitExceeded => Self::Limit,
+            Error::CorruptMember => Self::Integrity,
+        }
+    }
 }
 
 impl From<ReadError> for Error {
@@ -73,6 +94,7 @@ struct Member {
 }
 
 pub struct Container<'a> {
+    pub(crate) options: Options<'a>,
     source: &'a dyn ByteSource,
     limits: Limits,
     members: BTreeMap<String, Member>,
@@ -82,8 +104,28 @@ impl<'a> Container<'a> {
     /// Inspect the directory and check OCF identity. Other local headers,
     /// payloads and descriptors are verified lazily to avoid fetching the book.
     pub fn open(source: &'a dyn ByteSource, limits: Limits, cancel: &Cancellation) -> Result<Self> {
+        Self::open_with_options(source, limits, cancel, Options::default())
+    }
+
+    pub fn open_with_options(
+        source: &'a dyn ByteSource,
+        limits: Limits,
+        cancel: &Cancellation,
+        options: Options<'a>,
+    ) -> Result<Self> {
+        Self::read_directory(source, limits, cancel, options)
+            .inspect_err(|e| options.reject(Stage::Probe, Location::Container, e))
+    }
+
+    fn read_directory(
+        source: &'a dyn ByteSource,
+        limits: Limits,
+        cancel: &Cancellation,
+        options: Options<'a>,
+    ) -> Result<Self> {
         let members = directory::read(source, limits, cancel)?;
         let book = Self {
+            options,
             source,
             limits,
             members,

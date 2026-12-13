@@ -67,6 +67,20 @@ function open(file) {
     book.pending.delete(data.id);
     if (data.error) {
       closeBook(true);
+      const reason = data.diagnostics?.entries.at(-1);
+      const hints = {
+        unsupported_version: "当前阅读器不支持此文档版本。",
+        unsupported_feature: "此处使用了阅读器尚不支持的功能。",
+        missing_resource: "文档缺少所需的章节或资源。",
+        invalid_document: "文档结构有误，请检查文件是否完整。",
+        integrity_failure: "文档内容未通过完整性校验。",
+        access_denied: "此文档需要访问授权。",
+        limit_exceeded: "文档超出了阅读器的资源限制。",
+      };
+      if (reason?.outcome === "rejected") {
+        if (hints[reason.code]) $("hint").textContent = hints[reason.code];
+        if (reason.cause === "no_text_anchor") $("hint").textContent = "此章节没有可定位的文字，暂时无法显示纯图片章节。";
+      }
       if (data.error.includes("file size")) $("hint").textContent = "请选择不超过 32 MiB 的文件。";
       return;
     }
@@ -154,6 +168,7 @@ function render(index) {
   book.timer = setTimeout(() => { if (current()) closeBook(true); }, 15000);
   const layout = { width: Math.max(1, Math.min(1000, stage.clientWidth)), height: Math.max(1, stage.clientHeight),
     dpr: devicePixelRatio, zoom: book.zoom, rotation: book.rotation };
+  let warning;
   const shown = () => {
     if (!current()) return;
     request({ type: "confirm", frame }, result => {
@@ -166,13 +181,22 @@ function render(index) {
       $("mark").disabled = !book.selection;
       if (book.pdf) pageDetails(book);
       overlays(result);
-      notice(!result.saved ? "其他窗口正在记录进度" : book.meta.restored ? "已恢复进度" : "进度已保存", !result.saved);
+      const progress = book.meta.restored ? "已恢复进度" : "进度已保存";
+      if (!result.saved) notice("其他窗口正在记录进度", true);
+      else notice(warning ? progress + " · " + warning : progress, !!warning);
       book.meta.restored = false;
       state.state = "ready";
     });
   };
-  request({ type: "render", frame, index, layout }, (data, pixels) => {
+  request({ type: "render", frame, index, layout }, ({ diagnostics, ...data }, pixels) => {
     if (!current()) return;
+    const entries = diagnostics?.entries ?? [];
+    if (entries.some(d => d.outcome === "degraded" &&
+        (d.location.asset?.spine ?? d.location.spine) === data.occurrence)) {
+      warning = "部分章节资源不可用";
+    } else if (entries.some(d => d.outcome === "recovered")) {
+      warning = "已按兼容模式读取";
+    }
     if (epub) {
       if (data.fixed) {
         $("size").value = "固定版式";

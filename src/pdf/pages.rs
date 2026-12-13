@@ -434,6 +434,11 @@ impl<'src> Bootstrap<'src> {
     /// Open only the catalog and page-tree root. The root's declared count
     /// bounds lookup. Descendants are checked as their paths are visited.
     pub fn page_tree(&self, cancel: &Cancellation) -> Result<PageTree<'_, 'src>> {
+        self.load_tree(cancel)
+            .inspect_err(|e| self.options.reject(Stage::LoadRoot, Location::Catalog, e))
+    }
+
+    fn load_tree(&self, cancel: &Cancellation) -> Result<PageTree<'_, 'src>> {
         let bytes = self.object(self.root.ok_or(Error::Invalid)?, cancel)?;
         let catalog = Cursor(&bytes).dict()?;
         if required(&catalog, b"/Type")? != b"/Catalog" {
@@ -444,7 +449,9 @@ impl<'src> Bootstrap<'src> {
             let name = self.resolve(value, cancel)?;
             match name.as_slice() {
                 [b'/', major @ b'0'..=b'9', b'.', minor @ b'0'..=b'9'] => {
-                    version = version.max((major - b'0', minor - b'0'));
+                    let declared = (major - b'0', minor - b'0');
+                    check_version(declared)?;
+                    version = version.max(declared);
                 }
                 _ => return Err(Error::Invalid),
             }
@@ -525,6 +532,14 @@ impl PageTree<'_, '_> {
     /// Select a zero-based page by skipping preceding subtrees using /Count.
     /// Only selected ancestors contribute inheritable attributes.
     pub fn page(&self, page_index: usize, cancel: &Cancellation) -> Result<Page> {
+        self.read_page(page_index, cancel).inspect_err(|e| {
+            self.pdf
+                .options
+                .reject(Stage::Page, Location::Page(page_index), e)
+        })
+    }
+
+    fn read_page(&self, page_index: usize, cancel: &Cancellation) -> Result<Page> {
         cancel.check()?;
         if page_index >= self.count {
             return Err(Error::Bounds);

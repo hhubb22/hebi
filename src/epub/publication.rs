@@ -2,6 +2,7 @@
 //! page progression. The table of contents stays unloaded until requested.
 
 use super::{Cancellation, Container, Error, Result};
+use crate::compat::{Cause, Location, Mode, Options, Outcome, Stage};
 use Error::InvalidPublication as Invalid;
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::BTreeMap;
@@ -92,6 +93,11 @@ pub struct Publication<'book, 'source> {
 
 impl<'book, 'source> Publication<'book, 'source> {
     pub fn open(book: &'book Container<'source>, cancel: &Cancellation) -> Result<Self> {
+        Self::load(book, cancel)
+            .inspect_err(|e| book.options.reject(Stage::LoadRoot, Location::Package, e))
+    }
+
+    fn load(book: &'book Container<'source>, cancel: &Cancellation) -> Result<Self> {
         let rootfile = rootfile(&read_xml(book, "META-INF/container.xml", cancel)?)?;
         let encryption = "META-INF/encryption.xml";
         let declarations = book
@@ -103,6 +109,7 @@ impl<'book, 'source> Publication<'book, 'source> {
             &rootfile,
             &read_xml(book, &rootfile, cancel)?,
             declarations.as_deref(),
+            book.options,
         )?;
         cancel.check()?;
         // A missing content member is local to its occurrence. The author may
@@ -139,6 +146,14 @@ impl<'book, 'source> Publication<'book, 'source> {
         self.spine().iter().filter(|entry| entry.linear)
     }
     pub fn toc(&self, cancel: &Cancellation) -> Result<Vec<TocLink>> {
+        self.read_toc(cancel).inspect_err(|e| {
+            self.book
+                .options
+                .reject(Stage::Navigation, Location::Navigation, e)
+        })
+    }
+
+    fn read_toc(&self, cancel: &Cancellation) -> Result<Vec<TocLink>> {
         let links = self
             .package
             .toc(&read_xml(self.book, self.nav_path(), cancel)?)?;
@@ -223,11 +238,23 @@ fn rootfile(bytes: &[u8]) -> Result<String> {
 }
 
 impl Package {
-    fn parse(base: &str, bytes: &[u8], encryption: Option<&[u8]>) -> Result<Self> {
+    fn parse(
+        base: &str,
+        bytes: &[u8],
+        encryption: Option<&[u8]>,
+        options: Options<'_>,
+    ) -> Result<Self> {
         let doc = xml(bytes)?;
         let root = doc.root_element();
-        if !root.has_tag_name((OPF, "package")) || attr(root, "version")? != "3.0" {
+        if !root.has_tag_name((OPF, "package")) {
             return Err(Invalid);
+        }
+        let version = attr(root, "version")?;
+        if version.trim_matches([' ', '\t', '\r', '\n']) != "3.0" {
+            return Err(Error::UnsupportedVersion);
+        }
+        if version != "3.0" && options.mode == Mode::Strict {
+            return Err(Error::VersionPadding);
         }
         let mut default_layout = Layout::Reflowable;
         let mut default_spread = Spread::Auto;
@@ -336,11 +363,22 @@ impl Package {
         let fonts = encryption
             .map(|data| obfuscation::Fonts::parse(root, &manifest, data))
             .transpose()?;
+        let nav = nav.ok_or(Invalid)?;
+        if version != "3.0"
+            && let Some(log) = options.diagnostics
+        {
+            log.record(
+                Stage::LoadRoot,
+                Location::Package,
+                Cause::VersionPadding,
+                Outcome::Recovered,
+            );
+        }
         Ok(Self {
             manifest,
             spine,
             progression,
-            nav: nav.ok_or(Invalid)?,
+            nav,
             fonts,
         })
     }
@@ -516,7 +554,13 @@ mod tests {
 
     #[test]
     fn rtl_does_not_reverse_logical_order_or_merge_occurrences() {
-        let pkg = Package::parse("EPUB/opf/book.opf", PACKAGE.as_bytes(), None).unwrap();
+        let pkg = Package::parse(
+            "EPUB/opf/book.opf",
+            PACKAGE.as_bytes(),
+            None,
+            Options::default(),
+        )
+        .unwrap();
         assert_eq!(pkg.progression, Progression::Rtl);
         assert_eq!(pkg.manifest["x"].path, "EPUB/text/a b.xhtml");
         let linear: Vec<_> = pkg
@@ -587,7 +631,7 @@ mod tests {
         ] {
             let text = PACKAGE.replace(from, to);
             assert!(matches!(
-                Package::parse("EPUB/opf/p.opf", text.as_bytes(), None),
+                Package::parse("EPUB/opf/p.opf", text.as_bytes(), None, Options::default()),
                 Err(Error::InvalidPublication)
             ));
         }
