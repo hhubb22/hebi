@@ -2,6 +2,8 @@
 //! sink calls on the same queue and provide monotonic ticks for all deadlines.
 //! Use the actual session effect, never a publication-supplied resource ID.
 
+use std::collections::HashSet;
+
 use crate::session::{Effect, Event, Failure, InstanceId, Outcome, Output, Session, Stage, State};
 
 mod ocr;
@@ -136,7 +138,9 @@ impl Reply {
                     generation: load.generation,
                     domain: grant.domain,
                 },
-                grant,
+                expires_at: grant.expires_at,
+                permissions: grant.permissions,
+                ocr_regions: grant.ocr_regions.into_iter().collect(),
                 policy,
                 revoked: false,
             })
@@ -162,7 +166,9 @@ pub struct Protected<T> {
 
 pub struct AccessLease {
     scope: Scope,
-    grant: Grant,
+    expires_at: u64,
+    permissions: Vec<Operation>,
+    ocr_regions: HashSet<Region>,
     policy: Policy,
     revoked: bool,
 }
@@ -171,7 +177,7 @@ impl AccessLease {
     /// The host schedules a timer at this tick, then calls revoke. A late
     /// timer cannot enable new operations because each use checks expiry.
     pub fn expires_at(&self) -> u64 {
-        self.grant.expires_at
+        self.expires_at
     }
 
     /// Immediately block local use and enqueue the returned event to lock
@@ -194,7 +200,7 @@ impl AccessLease {
         if self.revoked {
             return Err(AccessError::Revoked);
         }
-        if now >= self.grant.expires_at {
+        if now >= self.expires_at {
             return Err(AccessError::Expired);
         }
         if session.instance() != Some(self.scope.instance)
@@ -205,7 +211,7 @@ impl AccessLease {
         if !matches!(session.state(), State::Loading | State::Ready) {
             return Err(AccessError::Locked);
         }
-        if !self.grant.permissions.contains(&operation) {
+        if !self.permissions.contains(&operation) {
             return Err(AccessError::Denied);
         }
         self.policy.check(operation)
