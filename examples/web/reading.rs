@@ -1,7 +1,7 @@
 use crate::{receive, reply};
 use hebi::{
     epub::{cfi::Index, publication::Progression},
-    locator::{Anchor, Bias, Context, EpubPoint, Identity, Locator, Resolution},
+    locator::{Anchor, Bias, EpubPoint, Identity, Locator},
     pdf::{
         Bootstrap, Page,
         graphics::{
@@ -12,9 +12,12 @@ use hebi::{
     session::{
         Event, Outcome,
         budget::{BudgetedSession, Reservation},
-        reading::{ChapterInput, Content, Document, Input, Navigate, Reader, Root, ViewId},
+        reading::{
+            ChapterInput, Content, Document, EpubRangeMatch, FrameGeometry, FrameOverlay, Input,
+            Navigate, Reader, Resume, ResumePolicy, Root, ViewId,
+        },
     },
-    sidecar::{Access::Public, Edit, Geometry, Journal, Receipt, SaveQueue, SaveState, Scope},
+    sidecar::{Access::Public, Edit, Journal, Receipt, SaveQueue, SaveState, Scope},
     source::{Cancellation, MemorySource},
 };
 use serde::Deserialize;
@@ -98,68 +101,42 @@ fn journal(scope: &Scope, image: &[u8]) -> Result<Journal> {
 }
 
 fn resume(root: &Root<'_>, saved: &Locator, identity: &Identity) -> Result<usize> {
-    let cancel = Cancellation::default();
-    match (root, &saved.anchor) {
-        (Root::Epub(book), Anchor::Epub { start, .. }) => {
-            let candidates = book
-                .cfi_candidates(saved, identity, &cancel)
-                .map_err(error)?;
-            if matches!(saved.resolve(identity, &candidates), Resolution::Exact(_)) {
-                return book
-                    .reading_order()
-                    .position(|item| item.id.0 == start.occurrence as usize)
-                    .ok_or_else(|| "missing chapter".into());
-            }
-        }
-        (Root::Pdf(pages), Anchor::Pdf { start, .. }) if saved.identity == *identity => {
-            for index in 0..pages.page_count() {
-                if pages.page(index, &cancel).map_err(error)?.reference == start.page {
-                    return Ok(index);
-                }
-            }
-        }
-        _ => (),
+    match root
+        .resume(
+            saved,
+            identity,
+            ResumePolicy::Strict,
+            &Cancellation::default(),
+        )
+        .map_err(error)?
+    {
+        Resume::Index(index) => Ok(index),
+        Resume::MissingChapter => Err("missing chapter".into()),
+        Resume::Unresolved => Err("unresolved progress".into()),
     }
-    Err("unresolved progress".into())
 }
 
-struct Hits {
-    position: Anchor,
-    pdf: Option<(TextLayer, Viewport)>,
-}
+struct WebOverlay;
 
-impl Geometry for Hits {
-    type Hit = Locator;
+impl FrameOverlay for WebOverlay {
     type Overlay = Value;
+    type Pdf = (TextLayer, Viewport);
+    const EPUB_RANGE: EpubRangeMatch = EpubRangeMatch::StartOnly;
 
-    fn position(&self) -> Anchor {
-        self.position.clone()
+    fn text_layer(pdf: &Self::Pdf) -> &TextLayer {
+        &pdf.0
     }
 
-    fn select(&self, hit: Locator) -> Option<(Anchor, Option<Context>)> {
-        self.project(&hit.anchor)?;
-        Some((hit.anchor, hit.context))
+    fn epub(start: &EpubPoint, end: &EpubPoint) -> Value {
+        json!({"start":start,"end":end})
     }
 
-    fn project(&self, anchor: &Anchor) -> Option<Value> {
-        match (&self.position, anchor) {
-            (
-                Anchor::Epub { start: here, .. },
-                Anchor::Epub {
-                    start,
-                    end: Some(end),
-                    ..
-                },
-            ) if here.occurrence == start.occurrence && here.resource == start.resource => {
-                Some(json!({"start":start,"end":end}))
-            }
-            (Anchor::Pdf { .. }, Anchor::Pdf { .. }) => {
-                Some(json!(self.pdf.as_ref()?.0.range(anchor)?))
-            }
-            _ => None,
-        }
+    fn pdf(range: Range<usize>) -> Value {
+        json!(range)
     }
 }
+
+type Hits = FrameGeometry<WebOverlay>;
 
 struct Book<'a> {
     reader: Reader<u32, Hits>,
@@ -238,14 +215,7 @@ impl Book<'_> {
                         "viewport":chapter.viewport,"slot":chapter.slot.map(|s|format!("{s:?}")),
                         "spread":format!("{:?}",chapter.spread),
                         "fixed":chapter.layout == hebi::epub::publication::Layout::PrePaginated});
-                Ok((
-                    body,
-                    bytes,
-                    Hits {
-                        position,
-                        pdf: None,
-                    },
-                ))
+                Ok((body, bytes, Hits::new(position, None)))
             }
             Input::Pdf { pdf, page } => render_pdf(pdf, page, layout, job.cancellation()),
         })();
@@ -264,7 +234,7 @@ impl Book<'_> {
 
     fn pdf(&mut self, frame: u32) -> Option<&(TextLayer, Viewport)> {
         let shown = self.reader.view(self.view, 0)?.displayed()?;
-        (shown.pixels == frame).then_some(shown.geometry.pdf.as_ref()?)
+        (shown.pixels == frame).then_some(shown.geometry.pdf()?)
     }
 
     fn selection(&mut self, frame: u32, selection: Selection) -> Result<Locator> {
@@ -285,14 +255,7 @@ impl Book<'_> {
     }
 
     fn overlays(&mut self, queue: &SaveQueue) -> Value {
-        let mut marks = vec![];
-        for id in queue.note_ids() {
-            if let Some(p) = self.reader.project(self.view, queue, id, 0)
-                && let Some(item) = self.reader.overlay(self.view, queue, &p, 0)
-            {
-                marks.push(item.clone());
-            }
-        }
+        let marks = self.reader.overlays(self.view, queue, || 0);
         json!({"marks":marks,"count":queue.note_ids().count()})
     }
 }
@@ -350,14 +313,7 @@ fn render_pdf(
         },
         end: None,
     };
-    Ok((
-        body,
-        pixels,
-        Hits {
-            position,
-            pdf: Some((text, viewport)),
-        },
-    ))
+    Ok((body, pixels, Hits::new(position, Some((text, viewport)))))
 }
 
 pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
