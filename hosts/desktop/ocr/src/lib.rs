@@ -14,6 +14,7 @@ use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
 mod engine;
+pub mod pdf;
 mod tsv;
 
 /// Immutable host metadata for exactly one (page, raster) pair.
@@ -58,6 +59,7 @@ type Answer = Result<Recognition, AccessError>;
 pub struct Job {
     work: Arc<Work>,
     result: oneshot::Receiver<Answer>,
+    finished: bool,
 }
 
 impl Future for Job {
@@ -65,6 +67,7 @@ impl Future for Job {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Answer> {
         let result = std::task::ready!(Pin::new(&mut self.result).poll(cx));
+        self.finished = true;
         // A page turn can overtake an already posted completion.
         if self.work.cancel.check().is_err() {
             return Poll::Ready(Err(AccessError::Stale));
@@ -75,7 +78,10 @@ impl Future for Job {
 
 impl Drop for Job {
     fn drop(&mut self) {
-        self.work.cancel.cancel();
+        // A completed PDF job hands the same cancellation token to commit.
+        if !self.finished {
+            self.work.cancel.cancel();
+        }
     }
 }
 
@@ -85,6 +91,7 @@ pub struct DesktopOcr {
     max_pixels: usize,
     foreground: bool,
     active: Weak<Work>,
+    crop: Weak<OcrInput>,
     /// Replace only with metadata for a new immutable page raster.
     pub raster: Raster,
 }
@@ -97,6 +104,7 @@ impl DesktopOcr {
             max_pixels,
             foreground: false,
             active: Weak::new(),
+            crop: Weak::new(),
         }
     }
 
@@ -122,6 +130,16 @@ impl DesktopOcr {
             .is_some_and(|w| w.running.load(Ordering::Relaxed))
     }
 
+    /// The worker, future or a pending PDF commit still owns the slot.
+    pub fn occupied(&self) -> bool {
+        self.active.strong_count() != 0
+    }
+
+    /// Live Gray8 input bytes, excluding the host page and child process.
+    pub fn crop_bytes(&self) -> usize {
+        self.crop.upgrade().map_or(0, |input| input.pixels.len())
+    }
+
     fn admit(&self, region: Region) -> Result<(), AccessError> {
         if self.foreground {
             return Err(AccessError::Stale);
@@ -140,7 +158,7 @@ impl DesktopOcr {
         {
             return Err(AccessError::InvalidRegion);
         }
-        if self.active.upgrade().is_some()
+        if self.occupied()
             || region.width.max(region.height) > 32767
             || region.width * region.height > self.max_pixels.min(4 << 20)
         {
@@ -177,6 +195,7 @@ impl OfflineOcr for DesktopOcr {
         let job = Job {
             work: work.clone(),
             result,
+            finished: false,
         };
         if let Err(error) = self.admit(input.region) {
             let _ = send.send(Err(error));
@@ -184,11 +203,14 @@ impl OfflineOcr for DesktopOcr {
             let _ = send.send(Err(AccessError::InvalidRegion));
         } else {
             self.active = Arc::downgrade(&work);
+            let input = Arc::new(input);
+            self.crop = Arc::downgrade(&input);
             let root = self.root.clone();
             let raster = self.raster.clone();
             // A failed spawn closes the channel and resolves to MissingHostSupport.
             let _ = std::thread::Builder::new().spawn(move || {
-                let answer = engine::run(&root, raster, input, &work);
+                let answer = engine::run(&root, raster, &input, &work);
+                drop(input);
                 drop(work);
                 let _ = send.send(answer);
             });

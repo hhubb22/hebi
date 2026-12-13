@@ -8,6 +8,9 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[path = "offline/pdf.rs"]
+mod pdf;
+
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fixtures/ocr");
 const REVISION: &str = "4acd40ab10ff3f48a846b2a7e8f21eecfdb75eb54908bf153dec1f760426ba0b";
 
@@ -95,8 +98,7 @@ impl Provider for Controls<'_> {
 }
 
 impl Fixture {
-    fn open(&self, permissions: &[Operation]) -> (Session, AccessLease, Protected<GrayPage>) {
-        let mut s = Session::default();
+    fn grant(&self, s: &mut Session, permissions: &[Operation]) -> AccessLease {
         let probe = s.step(Event::Open { source: 1 }).effect.unwrap();
         let locked = s.step(Event::Complete(probe.id, Outcome::Protected));
         assert_eq!(locked.notice, Some(Notice::Locked));
@@ -121,6 +123,12 @@ impl Fixture {
             Outcome::RootReady,
         ));
         assert_eq!(ready.notice, Some(Notice::Ready));
+        lease
+    }
+
+    fn open(&self, permissions: &[Operation]) -> (Session, AccessLease, Protected<GrayPage>) {
+        let mut s = Session::default();
+        let lease = self.grant(&mut s, permissions);
         let page = lease
             .decode(&s, 1, || {
                 let pixels = std::fs::read(Path::new(FIXTURES).join(self.file)).unwrap();
@@ -253,6 +261,17 @@ fn revoked_while_real_recognition_is_outstanding() {
     );
 }
 
+fn wait_running(executor: &DesktopOcr) {
+    let start = Instant::now();
+    while !executor.running() {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "no engine started"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn foreground_cancels_a_running_child_and_does_not_queue_more_work() {
     let (s, lease, page) = SCAN.open(&[Read, Ocr, Index]);
@@ -262,14 +281,7 @@ fn foreground_cancels_a_running_child_and_does_not_queue_more_work() {
         executor.recognize(&lease, &s, 2, &page, SCAN.crop).err(),
         Some(AccessError::OverBudget)
     );
-    let start = Instant::now();
-    while !executor.running() {
-        assert!(
-            start.elapsed() < Duration::from_secs(15),
-            "no engine started"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    wait_running(&executor);
     executor.set_foreground(true);
     assert_eq!(
         executor.recognize(&lease, &s, 2, &page, SCAN.crop).err(),

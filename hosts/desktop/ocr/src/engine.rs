@@ -162,13 +162,13 @@ impl Worker<'_> {
     }
 }
 
-pub(super) fn run(root: &Path, raster: Raster, input: OcrInput, work: &Work) -> Answer {
+pub(super) fn run(root: &Path, raster: Raster, input: &OcrInput, work: &Work) -> Answer {
     let worker = Worker {
         work,
         deadline: Instant::now() + Duration::from_secs(15),
     };
     let mut child = worker.launch(root, raster.dpi)?;
-    let output = worker.exchange(&mut child, &input);
+    let output = worker.exchange(&mut child, input);
     if output.is_err() {
         let _ = child.kill();
     }
@@ -180,7 +180,7 @@ pub(super) fn run(root: &Path, raster: Raster, input: OcrInput, work: &Work) -> 
     }
     worker.check()?;
     let words = tsv::parse(&bytes, input.region)?;
-    let pixels_sha256 = Sha256::digest(input.pixels).into();
+    let pixels_sha256 = Sha256::digest(&input.pixels).into();
     worker.check()?;
     Ok(Recognition {
         raster,
