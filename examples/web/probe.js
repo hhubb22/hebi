@@ -103,18 +103,56 @@ async function verifyBridge() {
   return [wide.rects[0], narrow.rects[0]];
 }
 
+const DEFAULT_CANVAS_LABEL = "Rendered page canvas";
+
 class Painter {
-  context = document.createElement("canvas").getContext("2d");
+  canvas = document.createElement("canvas");
+  context = this.canvas.getContext("2d");
   worker = new Worker("/worker.js");
-  layout = 1;
+  #layout = 1;
   held = new Set();
+  rowText = new Map();
+
+  constructor() {
+    this.canvas.setAttribute("role", "img");
+    this.#syncAccessibility();
+  }
+
+  get layout() {
+    return this.#layout;
+  }
+
+  set layout(value) {
+    if (value !== this.#layout) {
+      this.#layout = value;
+      this.rowText.clear();
+      this.#syncAccessibility();
+    }
+  }
+
+  #syncAccessibility() {
+    const rows = Array.from(this.rowText.keys()).sort((a, b) => a - b);
+    if (!rows.length) {
+      this.canvas.setAttribute("aria-label", DEFAULT_CANVAS_LABEL);
+      this.canvas.replaceChildren();
+      return;
+    }
+    const lines = rows.map(row => this.rowText.get(row));
+    this.canvas.setAttribute("aria-label", lines.join(" "));
+    const nodes = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (i > 0) nodes.push(document.createTextNode("\n"));
+      nodes.push(document.createTextNode(lines[i]));
+    }
+    this.canvas.replaceChildren(...nodes);
+  }
 
   async tile(row) {
     check(!this.held.size, "tile still on loan");
     const owner = this.worker;
     const reply = await exchange(owner, { type: "render", row, layout: this.layout });
-    check(reply.type === "tile" && reply.row === row && reply.buffer.byteLength === 8192,
-      "bad tile");
+    check(reply.type === "tile" && reply.row === row && reply.buffer.byteLength === 8192 &&
+      typeof reply.text === "string", "bad tile");
     const lease = { owner, ...reply };
     this.held.add(lease);
     return lease;
@@ -122,7 +160,7 @@ class Painter {
 
   async finish(lease) {
     if (!this.held.delete(lease)) return false;
-    const { owner, layout, buffer, row, id } = lease;
+    const { owner, layout, buffer, row, id, text } = lease;
     lease.buffer = null;
     // The original owner may have been terminated. Never return a buffer
     // to its replacement, even if both workers issued the same numeric ID.
@@ -131,6 +169,10 @@ class Painter {
     if (fresh) {
       const image = new ImageData(new Uint8ClampedArray(buffer), 64, 32);
       this.context.putImageData(image, 0, row * 32);
+      const normalized = typeof text === "string" ? text.trim() : "";
+      if (normalized) this.rowText.set(row, normalized);
+      else this.rowText.delete(row);
+      this.#syncAccessibility();
     }
     const reply = await exchange(owner, { type: "return", id, buffer }, [buffer]);
     check(reply.type === "returned" && reply.id === id && !buffer.byteLength, "return failed");
@@ -140,15 +182,24 @@ class Painter {
 
 async function verifyWorker() {
   const painter = new Painter();
+  check(painter.canvas.getAttribute("role") === "img", "missing canvas role");
+  check(painter.canvas.getAttribute("aria-label") === DEFAULT_CANVAS_LABEL,
+    "missing default canvas aria-label");
+  check(painter.canvas.textContent === "", "unexpected initial fallback text");
   const stale = await painter.tile(0);
   painter.layout++;
   check(!await painter.finish(stale), "stale paint");
   check(!painter.context.getImageData(8, 8, 1, 1).data[3], "stale pixels visible");
+  check(painter.canvas.getAttribute("aria-label") === DEFAULT_CANVAS_LABEL &&
+    painter.canvas.textContent === "", "stale text visible");
   const abandoned = await painter.tile(0);
   check(abandoned.reused, "discarded tile was not recycled");
   painter.worker.terminate();
   painter.worker = new Worker("/worker.js");
   check(!await painter.finish(abandoned) && !abandoned.buffer, "old worker accepted");
+  check(painter.canvas.getAttribute("aria-label") === DEFAULT_CANVAS_LABEL &&
+    painter.canvas.textContent === "", "terminated worker text visible");
+  const committed = [];
   for (const row of [0, 1]) {
     const tile = await painter.tile(row);
     check(tile.reused === Boolean(row), "unexpected buffer reuse");
@@ -158,16 +209,27 @@ async function verifyWorker() {
     }
     check(await painter.finish(tile), "lost tile");
     check(!await painter.finish(tile), "duplicate release");
+    committed.push(tile.text);
+    check(painter.canvas.getAttribute("aria-label") === committed.join(" "),
+      "canvas aria-label out of sync");
+    check(painter.canvas.textContent === committed.join("\n"),
+      "canvas fallback text out of sync");
+    check(Array.from(painter.canvas.childNodes).every(node => node.nodeType === Node.TEXT_NODE),
+      "canvas fallback contains non-text nodes");
   }
+  const ariaLabel = painter.canvas.getAttribute("aria-label");
   const pixels = painter.context.getImageData(0, 0, 64, 64).data;
   for (let i = 0; i < pixels.length; i += 4) {
     const x = (i / 4) % 64, y = Math.floor(i / 256);
     const expected = x >= 8 && x < 56 && y >= 8 && y < 56 ? [17, 85, 204, 255] : [0, 0, 0, 0];
     check(expected.every((v, k) => v === pixels[i + k]), "unexpected RGBA output");
   }
+  painter.layout++;
+  check(painter.canvas.getAttribute("aria-label") === DEFAULT_CANVAS_LABEL &&
+    painter.canvas.textContent === "", "layout change did not reset canvas text");
   painter.worker.terminate();
   check(!painter.held.size, "leaked host lease");
-  return { verifiedPixels: pixels.length / 4, held: painter.held.size };
+  return { verifiedPixels: pixels.length / 4, held: painter.held.size, ariaLabel };
 }
 
 window.result = Promise.all([verifyBridge(), verifyWorker()]);

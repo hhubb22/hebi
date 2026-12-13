@@ -36,7 +36,8 @@ self.onmessage = async ({ data }) => {
         throw Error("WASM lease not released exactly once");
       }
     }
-    postMessage({ type: "tile", id, reused, row: data.row, layout: data.layout, buffer }, [buffer]);
+    const text = `Tile row ${data.row} (layout ${data.layout})`;
+    postMessage({ type: "tile", id, reused, row: data.row, layout: data.layout, text, buffer }, [buffer]);
     if (buffer.byteLength !== 0) throw Error("worker still owns pixels");
   } catch (error) {
     postMessage({ type: "failure", message: String(error) });
