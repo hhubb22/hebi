@@ -98,7 +98,7 @@ pub enum Substitution {
     MissingGlyph,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position<'a> {
     /// Original child indices from html, as in Chapter::texts.
     pub path: &'a [u32],
@@ -123,7 +123,7 @@ pub struct Glyph {
     /// Maps the original y-up glyf coordinates to the same space as hit_test.
     pub transform: Affine,
     pub ink: Option<Rect>,
-    commands: Arc<[PathCommand]>,
+    pub(super) commands: Arc<[PathCommand]>,
 }
 
 #[derive(Debug)]
@@ -239,6 +239,7 @@ struct Flow {
     top: f64,
     bottom: f64,
     cross: f64,
+    origin: Point,
 }
 
 impl Flow {
@@ -268,11 +269,13 @@ impl Flow {
             clusters.push(cluster);
         }
         let thickness = before + after;
-        let min = match mode {
+        let mut min = match mode {
             WritingMode::HorizontalTb => [0., self.top + self.cross],
             WritingMode::VerticalLr => [self.cross, self.top],
             WritingMode::VerticalRl => [width - self.cross - thickness, self.top],
         };
+        min[0] += self.origin[0];
+        min[1] += self.origin[1];
         self.cross += thickness;
         let mut max = min;
         max[cross] += thickness;
@@ -310,6 +313,24 @@ pub fn layout<'a>(
     options: Options<'_>,
     cancel: &Cancellation,
 ) -> Result<Lines<'a>> {
+    layout_for_pages(chapter, options, &mut PageSettings::default(), cancel)
+}
+
+#[derive(Default)]
+pub(super) struct PageSettings<'a> {
+    pub mode: Option<WritingMode>,
+    pub start: Option<Position<'a>>,
+    pub fixed: bool,
+    pub background: Option<[u8; 4]>,
+    pub unsupported_css: bool,
+}
+
+pub(super) fn layout_for_pages<'a>(
+    chapter: &'a Chapter,
+    options: Options<'_>,
+    page: &mut PageSettings<'_>,
+    cancel: &Cancellation,
+) -> Result<Lines<'a>> {
     check(cancel)?;
     if ![options.width, options.height]
         .iter()
@@ -333,15 +354,26 @@ pub fn layout<'a>(
         options.font_size,
         &mut fonts,
         &mut limits,
+        page,
         cancel,
     )?;
     let mut lines = Vec::new();
-    let mut flow = Flow::default();
+    let mut normal = Flow::default();
     for block in blocks {
+        let mut positioned;
+        let flow = if let Some(origin) = block.origin {
+            positioned = Flow {
+                origin,
+                ..Flow::default()
+            };
+            &mut positioned
+        } else {
+            &mut normal
+        };
         let mode = block.mode;
         let inline = usize::from(mode != WritingMode::HorizontalTb);
-        let extent = [options.width, options.height][inline];
-        let mut rest = fonts.shape(&block, &mut limits, cancel)?;
+        let extent = [options.width, options.height][inline] - flow.origin[inline];
+        let mut rest = fonts.shape(&block, page.start, &mut limits, cancel)?;
         while !rest.is_empty() {
             check(cancel)?;
             if rest[0].space {

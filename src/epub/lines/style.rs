@@ -32,6 +32,10 @@ pub(super) struct Style<'d> {
     pub color: [u8; 4],
     block: bool,
     hidden: bool,
+    background: Option<[u8; 4]>,
+    absolute: bool,
+    offset: Point,
+    unsupported: bool,
 }
 
 pub(super) struct Unit<'a, 'd> {
@@ -43,6 +47,7 @@ pub(super) struct Unit<'a, 'd> {
 #[derive(Default)]
 pub(super) struct Block<'a, 'd> {
     pub mode: WritingMode,
+    pub origin: Option<Point>,
     pub text: String,
     pub units: Vec<Unit<'a, 'd>>,
 }
@@ -59,6 +64,16 @@ pub(super) fn unquote(v: &str) -> &str {
 }
 
 fn color(value: &str) -> Option<[u8; 4]> {
+    match value {
+        "black" => return Some([0, 0, 0, 255]),
+        "white" => return Some([255; 4]),
+        "red" => return Some([255, 0, 0, 255]),
+        "green" => return Some([0, 128, 0, 255]),
+        "blue" => return Some([0, 0, 255, 255]),
+        "palegreen" => return Some([152, 251, 152, 255]),
+        "lightpink" => return Some([255, 182, 193, 255]),
+        _ => (),
+    }
     let s = value.strip_prefix('#')?;
     let n = u32::from_str_radix(s, 16).ok()?;
     let [_, r, g, b] = n.to_be_bytes();
@@ -106,11 +121,30 @@ impl<'d> Style<'d> {
                         && n > 0.
                     {
                         self.size = n * factor;
+                        return Ok(());
                     }
                 }
+                self.unsupported = true;
             }
-            ("color", v) => self.color = color(v).unwrap_or(self.color),
-            _ => (),
+            ("color" | "background-color", v) => match color(v) {
+                Some(c) if name == "color" => self.color = c,
+                Some(c) => self.background = Some(c),
+                None => self.unsupported = true,
+            },
+            ("position", "absolute") => self.absolute = true,
+            ("top" | "left", v) => {
+                let px = v.strip_suffix("px").or_else(|| (v == "0").then_some(v));
+                if let Some(n) = px
+                    .and_then(|n| n.parse::<f64>().ok())
+                    .filter(|n| n.abs() <= 1e6)
+                {
+                    self.offset[usize::from(name == "top")] = n;
+                } else {
+                    self.unsupported = true;
+                }
+            }
+            ("margin" | "padding", "0" | "0px") => (),
+            _ => self.unsupported = true,
         }
         Ok(())
     }
@@ -156,6 +190,9 @@ fn compute<'d>(
 ) -> Result<Style<'d>> {
     let tag = node.tag_name().name();
     let mut style = parent;
+    style.background = None;
+    style.absolute = false;
+    style.offset = [0.; 2];
     style.block = matches!(
         tag,
         "body"
@@ -232,6 +269,7 @@ pub(super) fn extract<'a: 'd + 'f, 'd, 'f>(
     size: f64,
     fonts: &mut Fonts<'a, 'f>,
     limits: &mut Limits,
+    page: &mut PageSettings<'_>,
     cancel: &Cancellation,
 ) -> Result<Vec<Block<'a, 'd>>> {
     let root = doc.root_element();
@@ -246,6 +284,10 @@ pub(super) fn extract<'a: 'd + 'f, 'd, 'f>(
         variant: Variant::default(),
         hidden: false,
         block: false,
+        background: None,
+        absolute: false,
+        offset: [0.; 2],
+        unsupported: false,
     };
     let mut rules = Vec::new();
     let mut css_bytes = 256 << 10;
@@ -283,10 +325,17 @@ pub(super) fn extract<'a: 'd + 'f, 'd, 'f>(
                     }
                 }
                 fonts.register(unquote(face.family), face.variant, src)?;
+                page.unsupported_css |= face.unsupported;
             } else {
                 for selector in selector.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                     if rules.len() >= 4096 || selector.len() > 256 {
                         return Err(Error::LimitExceeded);
+                    }
+                    if selector.contains(['+', '>', '~', ':'])
+                        || selector.contains(char::is_whitespace)
+                    {
+                        page.unsupported_css = true;
+                        continue;
                     }
                     rules.push(Rule { selector, body });
                 }
@@ -301,7 +350,9 @@ pub(super) fn extract<'a: 'd + 'f, 'd, 'f>(
         )
     });
     let mut work = 8 << 20;
-    let mut stack = vec![(root, compute(root, initial, &rules, &mut work)?)];
+    let root_style = compute(root, initial, &rules, &mut work)?;
+    page.background = root_style.background;
+    let mut stack = vec![(root, root_style)];
     let mut texts = chapter.texts.iter();
     let mut blocks = Vec::new();
     let mut block = Block::default();
@@ -318,7 +369,16 @@ pub(super) fn extract<'a: 'd + 'f, 'd, 'f>(
             stack.pop();
         };
         if n.is_element() {
-            let style = compute(n, parent, &rules, &mut work)?;
+            let mut style = compute(n, parent, &rules, &mut work)?;
+            if let Some(mode) = page.mode {
+                style.mode = mode;
+            }
+            page.unsupported_css |= style.unsupported
+                || (style.absolute && (!style.block || !page.fixed))
+                || (style.background.is_some() && n != body);
+            if n == body {
+                page.background = style.background.or(page.background);
+            }
             if !style.hidden && style.block && !block.text.is_empty() {
                 blocks.push(std::mem::take(&mut block));
             }
@@ -331,6 +391,12 @@ pub(super) fn extract<'a: 'd + 'f, 'd, 'f>(
             charge(&mut limits.characters, text.text.chars().count())?;
             if parent.hidden {
                 continue;
+            }
+            if page.fixed && block.text.is_empty() {
+                block.origin = stack
+                    .iter()
+                    .rev()
+                    .find_map(|(_, style)| (style.absolute && style.block).then_some(style.offset));
             }
             let mut pos = Position {
                 path: &text.path,

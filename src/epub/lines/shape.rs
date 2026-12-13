@@ -243,6 +243,7 @@ impl<'a: 'f, 'f> Fonts<'a, 'f> {
     pub(super) fn shape(
         &mut self,
         block: &Block<'a, '_>,
+        page_start: Option<Position<'_>>,
         limits: &mut Limits,
         cancel: &Cancellation,
     ) -> Result<VecDeque<Draft<'a>>> {
@@ -264,7 +265,15 @@ impl<'a: 'f, 'f> Fonts<'a, 'f> {
         }
         let mut drafts = VecDeque::new();
         let mut breaks = unicode_linebreak::linebreaks(&block.text).peekable();
-        for group in graphemes.chunk_by(|a, b| a.form == b.form) {
+        // A newly available font must not ligate unread text with the
+        // already-read prefix. Split only at a whole grapheme boundary.
+        let split = page_start.and_then(|p| {
+            graphemes
+                .iter()
+                .find(|g| block.units[g.units.end - 1].source.end > p)
+                .map(|g| g.units.start)
+        });
+        for group in graphemes.chunk_by(|a, b| a.form == b.form && Some(b.units.start) != split) {
             for chunk in group.chunks(512) {
                 check(cancel)?;
                 let form = chunk[0].form;
@@ -301,7 +310,11 @@ impl<'a: 'f, 'f> Fonts<'a, 'f> {
                     let byte = block.units[begin].byte;
                     let end_byte = block.units.get(end).map_or(block.text.len(), |u| u.byte);
                     while breaks.next_if(|&(b, _)| b < end_byte).is_some() {}
-                    let break_after = breaks.next_if(|&(b, _)| b == end_byte).map(|(_, op)| op);
+                    let break_after = if Some(end) == split {
+                        Some(BreakOpportunity::Mandatory)
+                    } else {
+                        breaks.next_if(|&(b, _)| b == end_byte).map(|(_, op)| op)
+                    };
                     let source = block.units[begin].source.start..block.units[end - 1].source.end;
                     let positions = &shaped.glyph_positions()[i..next];
                     let mut draft = data.position(form, source, ttb, glyphs, positions, limits)?;

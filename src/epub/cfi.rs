@@ -310,7 +310,7 @@ impl<'a> Index<'a> {
         }
     }
 
-    fn position(&self, point: &EpubPoint) -> Option<(usize, usize)> {
+    pub(super) fn position(&self, point: &EpubPoint) -> Option<(usize, usize)> {
         if point.occurrence as usize != self.chapter.occurrence.0
             || point.resource != self.chapter.path
             || point.unit != Unit::Utf16CodeUnit

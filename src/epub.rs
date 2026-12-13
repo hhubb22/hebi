@@ -9,6 +9,7 @@ pub mod cfi;
 pub mod chapter;
 mod directory;
 pub mod lines;
+pub mod pages;
 pub mod publication;
 
 #[derive(Debug, PartialEq, Eq)]

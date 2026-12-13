@@ -67,6 +67,7 @@ impl Build<'_> {
             )));
         }
         let scripted = item.properties.iter().any(|p| p == "scripted");
+        self.omitted.script |= scripted;
         if scripted && item.fallback.is_some() {
             return Err(Error::Unavailable(Missing::Scripting));
         }
@@ -80,7 +81,9 @@ impl Build<'_> {
         }
         let head = child(root, HTML, "head")?;
         let body = child(root, HTML, "body")?;
-        if item.fallback.is_some() && root.descendants().any(|n| n.has_tag_name((HTML, "script"))) {
+        let script = root.descendants().any(|n| n.has_tag_name((HTML, "script")));
+        self.omitted.script |= script;
+        if item.fallback.is_some() && script {
             return Err(Error::Unavailable(Missing::Scripting));
         }
         if scripted
@@ -134,6 +137,7 @@ impl Build<'_> {
     ) -> Result<()> {
         self.cancel.check().map_err(EpubError::from)?;
         let out = &mut chapter.xhtml;
+        self.omitted.image |= tag == "img";
         write!(out, "<{tag}").unwrap();
         if tag == "html" {
             attribute(out, "xmlns", HTML);

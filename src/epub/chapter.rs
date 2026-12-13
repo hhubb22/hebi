@@ -60,7 +60,7 @@ pub enum Access<'a> {
 }
 
 impl Access<'_> {
-    fn scope(self) -> Result<(InstanceId, u64)> {
+    pub(super) fn scope(self) -> Result<(InstanceId, u64)> {
         let session = match self {
             // A public open has never been unlocked by a provider.
             Self::Public(s) if s.generation() == 0 => s,
@@ -134,6 +134,16 @@ pub struct StaticView<'a> {
     mounted: Option<(MountId, Chapter)>,
 }
 
+// Report losses before sanitization without changing the mounted XHTML or
+// putting synthetic resource names into Chapter::missing.
+#[derive(Default)]
+pub(super) struct Omitted {
+    pub css: bool,
+    pub script: bool,
+    pub image: bool,
+    pub primary: Option<Missing>,
+}
+
 impl Publication<'_, '_> {
     /// The host must bind the same pinned source to this session and book.
     pub fn static_view(&self, access: Access<'_>) -> Result<StaticView<'_>> {
@@ -149,6 +159,15 @@ impl Publication<'_, '_> {
         occurrence: OccurrenceId,
         cancel: &Cancellation,
     ) -> Result<(MountId, Chapter)> {
+        self.prepare_static(occurrence, cancel, &mut Omitted::default())
+    }
+
+    pub(super) fn prepare_static(
+        &self,
+        occurrence: OccurrenceId,
+        cancel: &Cancellation,
+        omitted: &mut Omitted,
+    ) -> Result<(MountId, Chapter)> {
         cancel.check().map_err(EpubError::from)?;
         let resource = self
             .resource(occurrence)
@@ -161,6 +180,7 @@ impl Publication<'_, '_> {
         let mut build = Build {
             publication: self,
             cancel,
+            omitted,
             id,
             by_path: self
                 .manifest()
@@ -173,7 +193,7 @@ impl Publication<'_, '_> {
             missing: BTreeMap::new(),
             remaining: 16 << 20,
         };
-        let chapter = build.fallback(resource, |b, r| b.xhtml(occurrence, r))?;
+        let chapter = build.fallback(resource, true, |b, r| b.xhtml(occurrence, r))?;
         cancel.check().map_err(EpubError::from)?;
         Ok((id, chapter))
     }
@@ -225,6 +245,7 @@ impl StaticView<'_> {
 struct Build<'a> {
     publication: &'a Publication<'a, 'a>,
     cancel: &'a Cancellation,
+    omitted: &'a mut Omitted,
     id: MountId,
     by_path: BTreeMap<&'a str, &'a Resource>,
     first: BTreeMap<&'a str, OccurrenceId>,
@@ -292,6 +313,7 @@ impl<'a> Build<'a> {
     fn fallback<T>(
         &mut self,
         mut item: &'a Resource,
+        chapter: bool,
         mut load: impl FnMut(&mut Self, &'a Resource) -> Result<T>,
     ) -> Result<T> {
         let mut seen = Vec::new();
@@ -311,15 +333,20 @@ impl<'a> Build<'a> {
             } else {
                 Err(Error::Unavailable(Missing::Member))
             };
-            if let (Err(Error::Unavailable(_)), Some(next)) = (&result, &item.fallback) {
-                item = self
-                    .publication
-                    .manifest()
-                    .get(next)
-                    .ok_or(Error::Unavailable(Missing::ManifestItem))?;
-            } else {
+            let Some(next) = &item.fallback else {
                 return result;
+            };
+            let Err(Error::Unavailable(reason)) = result else {
+                return result;
+            };
+            if chapter && seen.len() == 1 {
+                self.omitted.primary = Some(reason);
             }
+            item = self
+                .publication
+                .manifest()
+                .get(next)
+                .ok_or(Error::Unavailable(Missing::ManifestItem))?;
         }
         Err(Error::Unavailable(Missing::FallbackDepth))
     }
@@ -330,7 +357,7 @@ impl<'a> Build<'a> {
             return Ok(None);
         };
         let result = match self.by_path.get(path.as_str()).copied() {
-            Some(item) => self.fallback(item, |b, r| b.load_asset(r, kind)),
+            Some(item) => self.fallback(item, false, |b, r| b.load_asset(r, kind)),
             None => Err(Error::Unavailable(Missing::ManifestItem)),
         };
         match result {

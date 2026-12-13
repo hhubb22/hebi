@@ -133,6 +133,7 @@ impl Build<'_> {
         let mut out = String::new();
         for part in text.split(';') {
             let Some((name, value)) = part.split_once(':') else {
+                self.omitted.css |= !part.trim().is_empty();
                 continue;
             };
             let name = name.trim().to_ascii_lowercase();
@@ -143,14 +144,22 @@ impl Build<'_> {
             }
             let kind = match name.as_str() {
                 "src" if face => Kind::Font,
-                "background" | "background-image" | "list-style-image" if !face => Kind::Image,
-                _ => continue,
+                "background" | "background-image" | "list-style-image" if !face => {
+                    self.omitted.image = true;
+                    Kind::Image
+                }
+                _ => {
+                    self.omitted.css = true;
+                    continue;
+                }
             };
             if let Some(path) = url(value, face)
                 && let Some(id) = self.asset(base, path, kind)?
             {
                 // The fallback's format need not match the primary font hint.
                 write!(out, "{name}: url('{id}');").unwrap();
+            } else {
+                self.omitted.css = true;
             }
         }
         Ok(out)
@@ -172,6 +181,7 @@ impl Build<'_> {
             // rules (for example print-only rules) to the top level.
             let opens = block.matches('{').count();
             if nested != 0 || opens != 1 {
+                self.omitted.css |= !block.trim().is_empty();
                 nested = (nested + opens).saturating_sub(1);
                 continue;
             }
@@ -179,10 +189,12 @@ impl Build<'_> {
                 continue;
             };
             let selector = prefix.rsplit(';').next().unwrap().trim();
+            self.omitted.css |= prefix.contains(';');
             let face = selector.eq_ignore_ascii_case("@font-face");
             if selector.is_empty()
                 || (!face && !selector.chars().all(|c| plain(c) || "*+>~:".contains(c)))
             {
+                self.omitted.css = true;
                 continue;
             }
             let rules = self.declarations(base, body, face)?;
