@@ -282,6 +282,15 @@ impl Surface {
         self.scan_sampled(rule, clip, sample, cancel)
     }
 
+    fn validate_clip(&self, clip: &Clip<'_>, cancel: &Cancellation) -> Result<(), Error> {
+        check(cancel)?;
+        let expected = self.layout.width as usize * self.layout.height as usize;
+        if clip.mask.is_some_and(|m| m.len() != expected) {
+            return Err(Error::Length);
+        }
+        Ok(())
+    }
+
     fn scan_solid(
         &mut self,
         rule: FillRule,
@@ -289,11 +298,7 @@ impl Surface {
         rgba: [u8; 4],
         cancel: &Cancellation,
     ) -> Result<(), Error> {
-        check(cancel)?;
-        let expected = self.layout.width as usize * self.layout.height as usize;
-        if clip.mask.is_some_and(|m| m.len() != expected) {
-            return Err(Error::Length);
-        }
+        self.validate_clip(&clip, cancel)?;
         if rgba[3] == 0 {
             return Ok(());
         }
@@ -334,42 +339,33 @@ impl Surface {
         sample: impl Fn(Point) -> [u8; 4],
         cancel: &Cancellation,
     ) -> Result<(), Error> {
-        check(cancel)?;
-        let expected = self.layout.width as usize * self.layout.height as usize;
-        if clip.mask.is_some_and(|m| m.len() != expected) {
-            return Err(Error::Length);
-        }
+        self.validate_clip(&clip, cancel)?;
         let ox = f64::from(self.origin[0]);
         let channels = self.layout.format.channels();
         self.scan_with(rule, clip, cancel, |span, row, col, span_mask| {
             let y = f64::from(row) + 0.5;
             let mut x = ox + col as f64 + 0.5;
-            if let Some(m) = span_mask {
-                for (block, mblock) in span.chunks_mut(4096 * channels).zip(m.chunks(4096)) {
-                    check(cancel)?;
+            let blend_at = |pixel: &mut [u8], x: f64| {
+                let rgba = sample([x, y]);
+                if rgba[3] != 0 {
+                    over(pixel, rgba);
+                }
+            };
+            for_each_span_chunk(span, channels, span_mask, cancel, |block, mblock| {
+                if let Some(mblock) = mblock {
                     for (pixel, &mv) in block.chunks_exact_mut(channels).zip(mblock) {
                         if mv != 0 {
-                            let rgba = sample([x, y]);
-                            if rgba[3] != 0 {
-                                over(pixel, rgba);
-                            }
+                            blend_at(pixel, x);
                         }
                         x += 1.;
                     }
-                }
-            } else {
-                for block in span.chunks_mut(4096 * channels) {
-                    check(cancel)?;
+                } else {
                     for pixel in block.chunks_exact_mut(channels) {
-                        let rgba = sample([x, y]);
-                        if rgba[3] != 0 {
-                            over(pixel, rgba);
-                        }
+                        blend_at(pixel, x);
                         x += 1.;
                     }
                 }
-            }
-            Ok(())
+            })
         })
     }
 
@@ -512,9 +508,60 @@ impl Surface {
     }
 }
 
+const SPAN_CHUNK_PIXELS: usize = 4096;
+
 #[inline]
 fn luma([r, g, b, _]: [u8; 4]) -> u8 {
     ((77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b) + 128) >> 8) as u8
+}
+
+#[inline(always)]
+fn for_each_span_chunk(
+    span: &mut [u8],
+    channels: usize,
+    span_mask: Option<&[u8]>,
+    cancel: &Cancellation,
+    mut f: impl FnMut(&mut [u8], Option<&[u8]>),
+) -> Result<(), Error> {
+    let chunk_bytes = SPAN_CHUNK_PIXELS * channels;
+    if let Some(m) = span_mask {
+        for (block, mblock) in span
+            .chunks_mut(chunk_bytes)
+            .zip(m.chunks(SPAN_CHUNK_PIXELS))
+        {
+            check(cancel)?;
+            f(block, Some(mblock));
+        }
+    } else {
+        for block in span.chunks_mut(chunk_bytes) {
+            check(cancel)?;
+            f(block, None);
+        }
+    }
+    Ok(())
+}
+
+#[inline(always)]
+fn fill_span_pixels<const N: usize>(
+    span: &mut [u8],
+    span_mask: Option<&[u8]>,
+    cancel: &Cancellation,
+    mut paint: impl FnMut(&mut [u8; N]),
+) -> Result<(), Error> {
+    for_each_span_chunk(span, N, span_mask, cancel, |block, mblock| {
+        let pixels = block.as_chunks_mut::<N>().0;
+        if let Some(mblock) = mblock {
+            for (px, &mv) in pixels.iter_mut().zip(mblock) {
+                if mv != 0 {
+                    paint(px);
+                }
+            }
+        } else {
+            for px in pixels {
+                paint(px);
+            }
+        }
+    })
 }
 
 fn fill_gray_opaque(
@@ -523,22 +570,17 @@ fn fill_gray_opaque(
     span_mask: Option<&[u8]>,
     cancel: &Cancellation,
 ) -> Result<(), Error> {
-    if let Some(m) = span_mask {
-        for (block, mblock) in span.chunks_mut(4096).zip(m.chunks(4096)) {
-            check(cancel)?;
+    for_each_span_chunk(span, 1, span_mask, cancel, |block, mblock| {
+        if let Some(mblock) = mblock {
             for (dst, &mv) in block.iter_mut().zip(mblock) {
                 if mv != 0 {
                     *dst = value;
                 }
             }
-        }
-    } else {
-        for block in span.chunks_mut(4096) {
-            check(cancel)?;
+        } else {
             block.fill(value);
         }
-    }
-    Ok(())
+    })
 }
 
 fn fill_gray_translucent(
@@ -548,24 +590,9 @@ fn fill_gray_translucent(
     span_mask: Option<&[u8]>,
     cancel: &Cancellation,
 ) -> Result<(), Error> {
-    if let Some(m) = span_mask {
-        for (block, mblock) in span.chunks_mut(4096).zip(m.chunks(4096)) {
-            check(cancel)?;
-            for (dst, &mv) in block.iter_mut().zip(mblock) {
-                if mv != 0 {
-                    *dst = ((src_term + u32::from(*dst) * inv_a) / 255) as u8;
-                }
-            }
-        }
-    } else {
-        for block in span.chunks_mut(4096) {
-            check(cancel)?;
-            for dst in block {
-                *dst = ((src_term + u32::from(*dst) * inv_a) / 255) as u8;
-            }
-        }
-    }
-    Ok(())
+    fill_span_pixels::<1>(span, span_mask, cancel, |[dst]| {
+        *dst = ((src_term + u32::from(*dst) * inv_a) / 255) as u8;
+    })
 }
 
 fn fill_rgba_opaque(
@@ -574,80 +601,51 @@ fn fill_rgba_opaque(
     span_mask: Option<&[u8]>,
     cancel: &Cancellation,
 ) -> Result<(), Error> {
-    if let Some(m) = span_mask {
-        for (block, mblock) in span.chunks_mut(4096 * 4).zip(m.chunks(4096)) {
-            check(cancel)?;
-            for (px, &mv) in block.as_chunks_mut::<4>().0.iter_mut().zip(mblock) {
-                if mv != 0 {
-                    *px = rgba;
-                }
-            }
-        }
+    fill_span_pixels::<4>(span, span_mask, cancel, |px| {
+        *px = rgba;
+    })
+}
+
+#[inline(always)]
+fn blend_rgba_translucent(
+    px: &mut [u8; 4],
+    rgba: [u8; 4],
+    [ra, ga, ba]: [u32; 3],
+    a255: u32,
+    inv_a: u32,
+) {
+    if px[3] == 0 {
+        *px = rgba;
     } else {
-        for block in span.chunks_mut(4096 * 4) {
-            check(cancel)?;
-            for px in block.as_chunks_mut::<4>().0 {
-                *px = rgba;
-            }
-        }
+        let old = u32::from(px[3]) * inv_a;
+        let alpha = a255 + old;
+        let half = alpha >> 1;
+        px[0] = ((ra + u32::from(px[0]) * old + half) / alpha) as u8;
+        px[1] = ((ga + u32::from(px[1]) * old + half) / alpha) as u8;
+        px[2] = ((ba + u32::from(px[2]) * old + half) / alpha) as u8;
+        px[3] = ((alpha + 127) / 255) as u8;
     }
-    Ok(())
 }
 
 fn fill_rgba_translucent(
     span: &mut [u8],
     rgba: [u8; 4],
-    [ra, ga, ba]: [u32; 3],
+    premul: [u32; 3],
     a255: u32,
     inv_a: u32,
     span_mask: Option<&[u8]>,
     cancel: &Cancellation,
 ) -> Result<(), Error> {
-    if let Some(m) = span_mask {
-        for (block, mblock) in span.chunks_mut(4096 * 4).zip(m.chunks(4096)) {
-            check(cancel)?;
-            for (px, &mv) in block.as_chunks_mut::<4>().0.iter_mut().zip(mblock) {
-                if mv != 0 {
-                    if px[3] == 0 {
-                        *px = rgba;
-                    } else {
-                        let old = u32::from(px[3]) * inv_a;
-                        let alpha = a255 + old;
-                        let half = alpha >> 1;
-                        px[0] = ((ra + u32::from(px[0]) * old + half) / alpha) as u8;
-                        px[1] = ((ga + u32::from(px[1]) * old + half) / alpha) as u8;
-                        px[2] = ((ba + u32::from(px[2]) * old + half) / alpha) as u8;
-                        px[3] = ((alpha + 127) / 255) as u8;
-                    }
-                }
-            }
-        }
-    } else {
-        for block in span.chunks_mut(4096 * 4) {
-            check(cancel)?;
-            for px in block.as_chunks_mut::<4>().0 {
-                if px[3] == 0 {
-                    *px = rgba;
-                } else {
-                    let old = u32::from(px[3]) * inv_a;
-                    let alpha = a255 + old;
-                    let half = alpha >> 1;
-                    px[0] = ((ra + u32::from(px[0]) * old + half) / alpha) as u8;
-                    px[1] = ((ga + u32::from(px[1]) * old + half) / alpha) as u8;
-                    px[2] = ((ba + u32::from(px[2]) * old + half) / alpha) as u8;
-                    px[3] = ((alpha + 127) / 255) as u8;
-                }
-            }
-        }
-    }
-    Ok(())
+    fill_span_pixels::<4>(span, span_mask, cancel, |px| {
+        blend_rgba_translucent(px, rgba, premul, a255, inv_a);
+    })
 }
 
 // Source-over in encoded sRGB channels. Gray8 is opaque with integer luma.
 fn over(dst: &mut [u8], src: [u8; 4]) {
     let [r, g, b, a] = src.map(u32::from);
     if let [gray] = dst {
-        let value = (77 * r + 150 * g + 29 * b + 128) >> 8;
+        let value = u32::from(luma(src));
         *gray = ((value * a + u32::from(*gray) * (255 - a) + 127) / 255) as u8;
         return;
     }
@@ -657,4 +655,429 @@ fn over(dst: &mut [u8], src: [u8; 4]) {
         *out = ((c * a * 255 + u32::from(*out) * old + alpha / 2) / alpha) as u8;
     }
     dst[3] = ((alpha + 127) / 255) as u8;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn rect_commands(w: f64, h: f64) -> [PathCommand; 5] {
+        [
+            PathCommand::MoveTo([0., 0.]),
+            PathCommand::LineTo([w, 0.]),
+            PathCommand::LineTo([w, h]),
+            PathCommand::LineTo([0., h]),
+            PathCommand::Close,
+        ]
+    }
+
+    #[test]
+    fn draw_clipped_masked_and_unmasked_gray8_and_rgba8() {
+        let cmds = rect_commands(4., 2.);
+        let mask = [1, 0, 1, 0, 0, 1, 0, 1];
+        let cancel = Cancellation::default();
+
+        // Gray8: opaque and translucent, unmasked and masked.
+        let gray_layout = Layout {
+            width: 4,
+            height: 2,
+            stride: 4,
+            format: Format::Gray8,
+        };
+        let mut gray = Surface::new(gray_layout, vec![20; 8].into()).unwrap();
+        let opaque = [255, 0, 0, 255];
+        let translucent = [0, 255, 0, 128];
+        gray.draw_clipped(
+            &cmds,
+            Paint::Fill(FillRule::NonZero),
+            Affine::IDENTITY,
+            Clip {
+                bounds: [0..4, 0..2],
+                mask: None,
+            },
+            opaque,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(gray.bytes(), &[luma(opaque); 8]);
+
+        gray.draw_clipped(
+            &cmds,
+            Paint::Fill(FillRule::NonZero),
+            Affine::IDENTITY,
+            Clip {
+                bounds: [0..4, 0..2],
+                mask: Some(&mask),
+            },
+            translucent,
+            &cancel,
+        )
+        .unwrap();
+        let mut expected_gray = [luma(opaque); 8];
+        for (dst, &mv) in expected_gray.iter_mut().zip(&mask) {
+            if mv != 0 {
+                over(std::slice::from_mut(dst), translucent);
+            }
+        }
+        assert_eq!(gray.bytes(), &expected_gray);
+
+        // Masked opaque Gray8 leaves unmasked pixels untouched.
+        let mut gray_masked_opaque = Surface::new(gray_layout, vec![10; 8].into()).unwrap();
+        gray_masked_opaque
+            .draw_clipped(
+                &cmds,
+                Paint::Fill(FillRule::NonZero),
+                Affine::IDENTITY,
+                Clip {
+                    bounds: [0..4, 0..2],
+                    mask: Some(&mask),
+                },
+                opaque,
+                &cancel,
+            )
+            .unwrap();
+        let expected_masked_opaque: Vec<u8> = mask
+            .iter()
+            .map(|&mv| if mv != 0 { luma(opaque) } else { 10 })
+            .collect();
+        assert_eq!(
+            gray_masked_opaque.bytes(),
+            expected_masked_opaque.as_slice()
+        );
+
+        // Rgba8: translucent over transparent (dst[3] == 0) and non-zero pixels, unmasked and masked.
+        let rgba_layout = Layout {
+            width: 4,
+            height: 2,
+            stride: 16,
+            format: Format::Rgba8,
+        };
+        let mut rgba_surface = Surface::new(rgba_layout, vec![0; 32].into()).unwrap();
+        let base = [10, 20, 200, 128];
+        let overlay = [220, 40, 10, 128];
+        let solid = [5, 15, 25, 255];
+
+        // Unmasked translucent over transparent destination.
+        rgba_surface
+            .draw_clipped(
+                &cmds,
+                Paint::Fill(FillRule::NonZero),
+                Affine::IDENTITY,
+                Clip {
+                    bounds: [0..4, 0..2],
+                    mask: None,
+                },
+                base,
+                &cancel,
+            )
+            .unwrap();
+        let mut expected_rgba = [0u8; 32];
+        for px in expected_rgba.as_chunks_mut::<4>().0 {
+            over(px, base);
+        }
+        assert_eq!(rgba_surface.bytes(), &expected_rgba);
+
+        // Masked translucent over non-zero destination.
+        rgba_surface
+            .draw_clipped(
+                &cmds,
+                Paint::Fill(FillRule::NonZero),
+                Affine::IDENTITY,
+                Clip {
+                    bounds: [0..4, 0..2],
+                    mask: Some(&mask),
+                },
+                overlay,
+                &cancel,
+            )
+            .unwrap();
+        for (px, &mv) in expected_rgba.as_chunks_mut::<4>().0.iter_mut().zip(&mask) {
+            if mv != 0 {
+                over(px, overlay);
+            }
+        }
+        assert_eq!(rgba_surface.bytes(), &expected_rgba);
+
+        // Masked opaque Rgba8.
+        rgba_surface
+            .draw_clipped(
+                &cmds,
+                Paint::Fill(FillRule::NonZero),
+                Affine::IDENTITY,
+                Clip {
+                    bounds: [0..4, 0..2],
+                    mask: Some(&mask),
+                },
+                solid,
+                &cancel,
+            )
+            .unwrap();
+        for (px, &mv) in expected_rgba.as_chunks_mut::<4>().0.iter_mut().zip(&mask) {
+            if mv != 0 {
+                *px = solid;
+            }
+        }
+        assert_eq!(rgba_surface.bytes(), &expected_rgba);
+    }
+
+    #[test]
+    fn draw_sampled_masked_and_unmasked_skips_zero_mask_and_advances_x() {
+        let cmds = rect_commands(4., 2.);
+        let mask = [0, 1, 0, 1, 1, 0, 1, 0];
+        let cancel = Cancellation::default();
+        let sample_color = |[x, y]: Point| -> [u8; 4] {
+            let xi = x.floor() as u8;
+            let yi = y.floor() as u8;
+            [xi * 40, yi * 80, 120, 192]
+        };
+
+        for format in [Format::Gray8, Format::Rgba8] {
+            let channels = format.channels();
+            let layout = Layout {
+                width: 4,
+                height: 2,
+                stride: 4 * channels,
+                format,
+            };
+
+            // Unmasked draw_sampled.
+            let mut unmasked = Surface::new(layout, vec![30; 8 * channels].into()).unwrap();
+            let mut expected_unmasked = vec![30u8; 8 * channels];
+            unmasked
+                .draw_sampled(
+                    &cmds,
+                    Affine::IDENTITY,
+                    Clip {
+                        bounds: [0..4, 0..2],
+                        mask: None,
+                    },
+                    sample_color,
+                    &cancel,
+                )
+                .unwrap();
+            for y in 0..2usize {
+                for x in 0..4usize {
+                    let i = (y * 4 + x) * channels;
+                    over(
+                        &mut expected_unmasked[i..i + channels],
+                        sample_color([x as f64 + 0.5, y as f64 + 0.5]),
+                    );
+                }
+            }
+            assert_eq!(unmasked.bytes(), expected_unmasked.as_slice());
+
+            // Masked draw_sampled: skips sample() when mv == 0 and still advances x.
+            let mut masked = Surface::new(layout, vec![30; 8 * channels].into()).unwrap();
+            let mut expected_masked = vec![30u8; 8 * channels];
+            let visited = RefCell::new(Vec::new());
+            masked
+                .draw_sampled(
+                    &cmds,
+                    Affine::IDENTITY,
+                    Clip {
+                        bounds: [0..4, 0..2],
+                        mask: Some(&mask),
+                    },
+                    |pt| {
+                        visited.borrow_mut().push(pt);
+                        sample_color(pt)
+                    },
+                    &cancel,
+                )
+                .unwrap();
+            let mut expected_visited = Vec::new();
+            for y in 0..2usize {
+                for x in 0..4usize {
+                    let idx = y * 4 + x;
+                    if mask[idx] != 0 {
+                        let pt = [x as f64 + 0.5, y as f64 + 0.5];
+                        expected_visited.push(pt);
+                        let i = idx * channels;
+                        over(&mut expected_masked[i..i + channels], sample_color(pt));
+                    }
+                }
+            }
+            assert_eq!(*visited.borrow(), expected_visited);
+            assert_eq!(masked.bytes(), expected_masked.as_slice());
+        }
+    }
+
+    #[test]
+    fn draw_sampled_and_solid_span_multiple_chunks() {
+        let width = SPAN_CHUNK_PIXELS as u32 + 17;
+        let cmds = rect_commands(f64::from(width), 1.);
+        let cancel = Cancellation::default();
+        let mask: Vec<u8> = (0..width as usize).map(|i| u8::from(i % 2 == 0)).collect();
+        let layout = Layout {
+            width,
+            height: 1,
+            stride: width as usize,
+            format: Format::Gray8,
+        };
+
+        let mut solid = Surface::new(layout, vec![0; width as usize].into()).unwrap();
+        solid
+            .draw_clipped(
+                &cmds,
+                Paint::Fill(FillRule::NonZero),
+                Affine::IDENTITY,
+                Clip {
+                    bounds: [0..width, 0..1],
+                    mask: Some(&mask),
+                },
+                [255, 255, 255, 255],
+                &cancel,
+            )
+            .unwrap();
+        let expected_solid: Vec<u8> = mask
+            .iter()
+            .map(|&mv| if mv != 0 { 255 } else { 0 })
+            .collect();
+        assert_eq!(solid.bytes(), expected_solid.as_slice());
+
+        let mut sampled = Surface::new(layout, vec![0; width as usize].into()).unwrap();
+        sampled
+            .draw_sampled(
+                &cmds,
+                Affine::IDENTITY,
+                Clip {
+                    bounds: [0..width, 0..1],
+                    mask: Some(&mask),
+                },
+                |[x, _]| {
+                    let v = (x.floor() as u32 % 251) as u8;
+                    [v, v, v, 255]
+                },
+                &cancel,
+            )
+            .unwrap();
+        let expected_sampled: Vec<u8> = (0..width as usize)
+            .map(|i| {
+                if mask[i] != 0 {
+                    let v = (i as u32 % 251) as u8;
+                    luma([v, v, v, 255])
+                } else {
+                    0
+                }
+            })
+            .collect();
+        assert_eq!(sampled.bytes(), expected_sampled.as_slice());
+    }
+
+    #[test]
+    fn validate_clip_orders_cancelled_before_length_even_when_transparent() {
+        let layout = Layout {
+            width: 2,
+            height: 2,
+            stride: 8,
+            format: Format::Rgba8,
+        };
+        let cmds = rect_commands(2., 2.);
+        let bad_mask = [1u8; 3];
+        let good_mask = [1u8; 4];
+        let transparent = [255, 0, 0, 0];
+
+        let mut surface = Surface::new(layout, vec![9; 16].into()).unwrap();
+
+        // Cancelled takes precedence over bad mask length and transparent paint.
+        let cancelled = Cancellation::default();
+        cancelled.cancel();
+        assert_eq!(
+            surface.draw_clipped(
+                &cmds,
+                Paint::Fill(FillRule::NonZero),
+                Affine::IDENTITY,
+                Clip {
+                    bounds: [0..2, 0..2],
+                    mask: Some(&bad_mask),
+                },
+                transparent,
+                &cancelled,
+            ),
+            Err(Error::Cancelled)
+        );
+        assert_eq!(
+            surface.scan_solid(
+                FillRule::NonZero,
+                Clip {
+                    bounds: [0..2, 0..2],
+                    mask: Some(&bad_mask),
+                },
+                transparent,
+                &cancelled,
+            ),
+            Err(Error::Cancelled)
+        );
+
+        // Bad mask length still errors when alpha == 0.
+        let active = Cancellation::default();
+        assert_eq!(
+            surface.draw_clipped(
+                &cmds,
+                Paint::Fill(FillRule::NonZero),
+                Affine::IDENTITY,
+                Clip {
+                    bounds: [0..2, 0..2],
+                    mask: Some(&bad_mask),
+                },
+                transparent,
+                &active,
+            ),
+            Err(Error::Length)
+        );
+        assert_eq!(
+            surface.draw_sampled(
+                &cmds,
+                Affine::IDENTITY,
+                Clip {
+                    bounds: [0..2, 0..2],
+                    mask: Some(&bad_mask),
+                },
+                |_| [255; 4],
+                &active,
+            ),
+            Err(Error::Length)
+        );
+
+        // Valid mask with alpha == 0 succeeds without modifying surface bytes.
+        surface
+            .draw_clipped(
+                &cmds,
+                Paint::Fill(FillRule::NonZero),
+                Affine::IDENTITY,
+                Clip {
+                    bounds: [0..2, 0..2],
+                    mask: Some(&good_mask),
+                },
+                transparent,
+                &active,
+            )
+            .unwrap();
+        assert_eq!(surface.bytes(), &[9; 16]);
+    }
+
+    #[test]
+    fn over_gray8_matches_luma() {
+        let samples = [
+            [0, 0, 0, 255],
+            [255, 255, 255, 255],
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [37, 189, 241, 128],
+            [200, 100, 50, 1],
+            [12, 234, 56, 254],
+        ];
+        for src in samples {
+            for init in [0u8, 77, 128, 255] {
+                let mut dst = [init];
+                over(&mut dst, src);
+                let a = u32::from(src[3]);
+                let expected =
+                    ((u32::from(luma(src)) * a + u32::from(init) * (255 - a) + 127) / 255) as u8;
+                assert_eq!(dst[0], expected, "src={src:?} init={init}");
+            }
+        }
+    }
 }
