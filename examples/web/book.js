@@ -67,6 +67,20 @@ function open(file) {
     book.pending.delete(data.id);
     if (data.error) {
       closeBook(true);
+      const reason = data.diagnostics?.entries.at(-1);
+      const hints = {
+        unsupported_version: "当前阅读器不支持此文档版本。",
+        unsupported_feature: "此处使用了阅读器尚不支持的功能。",
+        missing_resource: "文档缺少所需的章节或资源。",
+        invalid_document: "文档结构有误，请检查文件是否完整。",
+        integrity_failure: "文档内容未通过完整性校验。",
+        access_denied: "此文档需要访问授权。",
+        limit_exceeded: "文档超出了阅读器的资源限制。",
+      };
+      if (reason?.outcome === "rejected") {
+        if (hints[reason.code]) $("hint").textContent = hints[reason.code];
+        if (reason.cause === "no_text_anchor") $("hint").textContent = "此章节没有可定位的文字，暂时无法显示纯图片章节。";
+      }
       if (data.error.includes("file size")) $("hint").textContent = "请选择不超过 32 MiB 的文件。";
       return;
     }
@@ -90,21 +104,30 @@ function open(file) {
       strip.append(track);
       stage.append(strip);
     }
-    for (let i = 0; i < meta.pages; i++) {
+    // The TOC may target a page more than once, or omit a repeated spine item.
+    const first = new Map();
+    function addLink({ index, label, depth, fragment }) {
       const link = document.createElement("button");
-      link.textContent = meta.toc?.[i] || `第 ${i + 1} 页`;
-      link.onclick = () => { contents(false); render(i); };
+      link.textContent = label || `第 ${index + 1} 页`;
+      if (depth) link.style.paddingInlineStart = `${1 + Math.min(depth, 8)}em`;
+      link.onclick = () => { contents(false); render(index, fragment ? { fragment } : null, link); };
       $("toc").append(link);
+      if (!first.has(index)) first.set(index, link);
+    }
+    book.first = first;
+    meta.toc?.forEach(addLink);
+    for (let i = 0; i < meta.pages; i++) {
+      if (!first.has(i)) addLink({ index: i });
       if (meta.toc) {
         const slot = document.createElement("article");
         slot.style.order = meta.rtl ? -i : i;
         const label = document.createElement("h2");
-        label.textContent = link.textContent;
+        label.textContent = first.get(i).textContent;
         slot.append(label);
         track.append(slot);
       }
     }
-    render(meta.index);
+    render(meta.index, meta.focus);
   });
 }
 
@@ -127,9 +150,13 @@ function overlays(result, clear = false) {
   } else book.port.postMessage({ marks: book.marks, clear, restore: book.meta.restored });
 }
 
-function render(index) {
+function render(index, focus, link) {
   const book = active;
   if (!book?.meta || index < 0 || index >= book.meta.pages) return;
+  if (book.index !== index || focus !== undefined) {
+    book.focus = focus;
+    book.link = link ?? book.first.get(index);
+  }
   const frame = ++book.frame;
   const current = () => book === active && frame === book.frame;
   const epub = book.meta.format === "epub";
@@ -157,6 +184,7 @@ function render(index) {
   book.timer = setTimeout(() => { if (current()) closeBook(true); }, 15000);
   const layout = { width: Math.max(1, Math.min(1000, stage.clientWidth)), height: Math.max(1, stage.clientHeight),
     dpr: devicePixelRatio, zoom: book.zoom, rotation: book.rotation };
+  let warning;
   const shown = () => {
     if (!current()) return;
     request({ type: "confirm", frame }, result => {
@@ -165,17 +193,26 @@ function render(index) {
       book.ready = true;
       $("position").value = `${index + 1} / ${book.meta.pages}`;
       $("toc").querySelector("[aria-current]")?.removeAttribute("aria-current");
-      $("toc").children[index].setAttribute("aria-current", "true");
+      book.link.setAttribute("aria-current", "true");
       $("mark").disabled = !book.selection;
       if (book.pdf) pageDetails(book);
       overlays(result);
-      notice(!result.saved ? "其他窗口正在记录进度" : book.meta.restored ? "已恢复进度" : "进度已保存", !result.saved);
+      const progress = book.meta.restored ? "已恢复进度" : "进度已保存";
+      if (!result.saved) notice("其他窗口正在记录进度", true);
+      else notice(warning ? progress + " · " + warning : progress, !!warning);
       book.meta.restored = false;
       state.state = "ready";
     });
   };
-  request({ type: "render", frame, index, layout }, (data, pixels) => {
+  request({ type: "render", frame, index, layout, focus: book.focus }, ({ diagnostics, ...data }, pixels) => {
     if (!current()) return;
+    const entries = diagnostics?.entries ?? [];
+    if (entries.some(d => d.outcome === "degraded" &&
+        (d.location.asset?.spine ?? d.location.spine) === data.occurrence)) {
+      warning = "部分章节资源不可用";
+    } else if (entries.some(d => d.outcome === "recovered")) {
+      warning = "已按兼容模式读取";
+    }
     if (epub) {
       if (data.fixed) {
         $("size").value = "固定版式";
@@ -193,7 +230,16 @@ function render(index) {
       let mounted = false;
       port1.onmessage = ({ data }) => {
         if (!current()) return;
-        if (data.type === "shown" && !mounted) { mounted = true; shown(); }
+        if (data.type === "shown" && !mounted) {
+          mounted = true;
+          if (book.focus?.point) {
+            for (const id of data.sections) {
+              const i = book.meta.toc.findIndex(entry => entry.index === index && entry.fragment === id);
+              if (i >= 0) { book.link = $("toc").children[i]; break; }
+            }
+          }
+          shown();
+        }
         if (data.type === "selection") select(data.range && { epub: data.range });
         if (data.type === "key") key(data.key);
       };

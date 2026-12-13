@@ -2,34 +2,42 @@
 
 本页说明 Hebi 解析器接受的输入、返回的结构和默认限额。打开成功只说明已读取所需结构。按需加载的目录、成员或页面仍可能在访问时失败。
 
+两种[解析模式](compatibility.md)共用下列限额和完整性检查。严格模式保留已支持的历史结构。默认兼容模式另接受下述两种 ZIP 标志组合、OPF 版本值 `3.0` 两侧的 XML 空白，以及 PDF 最终 `%%EOF` 后按 ASCII 空白去尾时剩下的一个 NUL。坐标和修订摘要始终按原字节计算。
+
 [EPUB 容器与出版物](#epub) · [PDF 引导与页树](#pdf) · [读取上限](#limits) · [错误处理](#errors)
 
 <a id="epub"></a>
 
-## EPUB 3
+## EPUB 2.0.1 与 EPUB 3
 
 ### 容器与成员
 
-[`Container::open`](../src/epub.rs) 从文件尾部读取 ZIP 中央目录，检查条目边界和 OCF 标识。支持单卷 ZIP、ZIP64、未压缩成员和 Deflate 压缩成员。文件开头必须是未压缩的 `mimetype`，内容恰为 `application/epub+zip`。容器中还须有 `META-INF/container.xml`。
+[`Container::open`](../src/epub.rs) 从文件尾部读取 ZIP 中央目录，检查条目边界和 OCF 标识。支持单卷 ZIP、ZIP64、未压缩成员和 Deflate 压缩成员。文件开头必须是未压缩、无额外字段的 `mimetype`，内容恰为 `application/epub+zip`。容器中还须有 `META-INF/container.xml`。
 
-`paths()` 列出容器路径。`read(path, cancel)` 按需检查本地头、数据边界、输出长度和 CRC。压缩成员从压缩数据起点解码，不能把解压后的偏移直接传给底层字节源。
+`paths()` 列出容器路径。`read(path, cancel)` 按需检查本地头、数据边界、输出长度和 CRC。两处头记录的原始标志、方法和名称必须一致。压缩成员从压缩数据起点解码，不能把解压后的偏移直接传给底层字节源。
+
+Stored 允许数据描述符和 UTF-8 标志（掩码 `0x0808`），Deflate 还允许压缩选项（掩码 `0x080e`）。仅在兼容模式下，普通 Deflate 文件及 Stored 的 `mimetype` 可以尝试读取原始标志恰为 `0x0816` 的成员。完整解码须消耗全部压缩字节，通过长度、CRC 和预算检查后才交付。加密、其他未知位和未知压缩方法仍被拒绝。详见[双模式对照](compatibility.md#zip-ncx)。
 
 | 输入 | 解释方式 |
 | --- | --- |
 | OCF 成员名 | 使用区分大小写的 UTF-8 路径，以 `/` 分隔。查找时保留原名，检测重复时做 Unicode 规范化和大小写折叠。 |
-| `rootfile` 的 `full-path` | 直接使用容器内成员名。选择第一个 `rootfile`，媒体类型须为 `application/oebps-package+xml`。 |
+| `rootfile` 的 `full-path` | 直接使用容器内成员名。EPUB 2 选择首个媒体类型为 `application/oebps-package+xml` 的 `rootfile`。EPUB 3 要求第一项即为该类型。 |
 | 清单中的 `href` | 相对 OPF 路径解析，按段解码一次。拒绝越过容器根目录、编码后的路径分隔符、查询参数和外部地址。 |
 | 目录链接 | 相对导航文档解析，分开处理片段标识符。目标必须能对应到 spine 中的出现项。 |
 
 ### 阅读顺序与目录
 
-[`Publication::open`](../src/epub/publication.rs) 读取容器描述和包文档，要求 OPF 的 `version` 为 `3.0`。每个清单项目须有唯一 ID 和解析后的资源路径。清单须指定唯一的 XHTML 导航文档，spine 至少包含一个线性阅读项。
+[`Publication::open`](../src/epub/publication.rs) 读取容器描述和包文档，用 `version()` 区分 OPF 版本 `2.0` 与 `3.0`。每个清单项目须有唯一 ID 和解析后的资源路径。spine 至少包含一个线性阅读项。
 
 - `spine()` 包含所有出现项，`OccurrenceId` 从零计数。`reading_order()` 跳过 `linear="no"` 的项目，保留其余项目的原始顺序。
 - `progression()` 返回 `Default`、`Ltr` 或 `Rtl`。页面推进方向、文字书写方向和手势映射分别处理。
-- `toc()` 按需读取带有 `epub:type="toc"` 的导航，返回标签、嵌套深度、出现序号和可选片段。资源重复出现时，优先选第一个线性出现项。只有非线性出现项时，选其中的第一项。
+- EPUB 2 的 `spine@toc` 必须引用清单中媒体类型为 `application/x-dtbncx+xml` 的资源。按 `navMap` 内 `navPoint` 的文档顺序读取首个文字标签和相对 NCX 的 `content@src`，保留嵌套层级。`playOrder` 不改变目录顺序和翻章顺序。
+- EPUB 3 使用清单中唯一带 `nav` 属性的 XHTML 导航文档，读取其中的 `epub:type="toc"`。两个版本各用自己的目录，即使包内同时提供两种目录。
+- `toc()` 按需返回标签、嵌套深度、出现序号和可选片段。资源重复出现时，优先选第一个线性出现项。只有非线性出现项时，选其中的第一项。
+- EPUB 2 的 [`guide()`](../src/epub/publication/epub2.rs) 单独读取 `cover`、`text`、`toc`，相对 OPF 解析路径和片段。清单资源位于 spine 之外时，出现序号为空。EPUB 3 返回空列表。
+- [`Index::fragment_point`](../src/epub/cfi.rs) 从元素 ID 定位到该元素内或其后的首个非空白文本位置，供宿主建立 CFI。找不到 ID 或后续文字时返回空值。
 
-容器描述、OPF 和导航文档按 UTF-8 XML 处理，禁用 DTD。[挂载静态章节](epub-static.md)时，缺件可沿作者声明的 `fallback` 查找替代项，局部缺失记录在 `Chapter.missing`。章节资源可还原 IDPF 混淆字体，选面和塑形见[原生文字行](epub-lines.md)，重排、裁剪和跨页见[离散分页](epub-pages.md)。读取 SVG 或 MathML 资源路径不代表支持其排版。
+XML 使用 UTF-8，禁用 DTD 解析。EPUB 2 仅在送入解析器前跳过已识别的 XHTML 1.1 或 NCX 2005-1 外部声明，保留源字节，不取回外部文件，不接受内部子集。[挂载静态章节](epub-static.md)时，缺件可沿作者声明的 `fallback` 查找替代项，局部缺失记录在 `Chapter.missing`。章节资源可还原 IDPF 混淆字体，选面和塑形见[原生文字行](epub-lines.md)，重排、裁剪和跨页见[离散分页](epub-pages.md)。读取 SVG 或 MathML 资源路径不代表支持其排版。
 
 <a id="pdf"></a>
 
@@ -87,6 +95,9 @@
 | `InvalidZip`、`InvalidContainer`、`CorruptMember` | 核对 ZIP 边界、首个成员、容器描述和成员完整性。 |
 | `InvalidPath`、`DuplicatePath`、`MissingMember` | 检查路径大小写、规范化冲突和清单引用。 |
 | `InvalidPublication` | 检查 XML、清单、spine 和导航文档的结构。 |
+| `UnsupportedVersion` | 检查 OPF 版本或 PDF 文件头与目录的版本声明。当前接受 OPF 2.0、3.0、PDF 1.0 至 1.7 和 2.0 的版本标记。版本检查通过后仍需逐项检查能力。 |
+| `UnsupportedFlags` | 严格模式拒绝两种已知的 `0x0816` 组合。按成员偏移、方法和标志核对 ZIP 两处头记录。 |
+| `VersionPadding`、`TrailingNul` | 严格模式分别拒绝 OPF 版本值外的空白和 PDF 末尾的单个 NUL。 |
 | PDF 的 `Bounds`、`Cycle`、`Invalid` | 先核对页索引和偏移单位，再检查修订链、父子引用和对象生成号。 |
 | `LimitExceeded`、`Limit` | 分别核对 EPUB 或 PDF 上限。先定位超限对象，避免无限制地重试或增大预算。 |
 | `Unsupported`、`Encrypted` | 区分不支持的编码、过滤器与加密输入。不要将这些错误视为文件损坏。 |

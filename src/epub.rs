@@ -1,6 +1,7 @@
 //! Range-based access to an EPUB OCF container. Paths are case-sensitive
 //! UTF-8 member names, never URLs or native filesystem paths.
 
+use crate::compat::{Cause, Location, Mode, Options, Outcome, Stage};
 use crate::source::{ByteSource, Cancellation, ReadError, checked_range};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus, inflate::stream::InflateState};
 use std::collections::BTreeMap;
@@ -19,6 +20,13 @@ pub enum Error {
     Source(ReadError),
     InvalidZip,
     Unsupported,
+    UnsupportedVersion,
+    UnsupportedFlags {
+        offset: u64,
+        method: u16,
+        flags: u16,
+    },
+    VersionPadding,
     UnsupportedEncryption,
     InvalidPath,
     DuplicatePath,
@@ -27,6 +35,26 @@ pub enum Error {
     MissingMember,
     LimitExceeded,
     CorruptMember,
+}
+
+impl From<&Error> for Cause {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::Source(e) => e.into(),
+            Error::InvalidZip | Error::InvalidContainer | Error::InvalidPublication => {
+                Self::InvalidStructure
+            }
+            Error::UnsupportedVersion => Self::Version,
+            Error::UnsupportedFlags { method: 0, .. } => Self::StoredFlags,
+            Error::UnsupportedFlags { .. } => Self::DeflateFlags,
+            Error::VersionPadding => Self::VersionPadding,
+            Error::Unsupported | Error::UnsupportedEncryption => Self::UnsupportedFeature,
+            Error::DuplicatePath | Error::InvalidPath => Self::InvalidPath,
+            Error::MissingMember => Self::MissingMember,
+            Error::LimitExceeded => Self::Limit,
+            Error::CorruptMember => Self::Integrity,
+        }
+    }
 }
 
 impl From<ReadError> for Error {
@@ -69,10 +97,12 @@ struct Member {
     compressed: u64,
     size: u64,
     wide: bool,
+    recovery: Option<Cause>,
     verified_payload: OnceLock<Range<u64>>,
 }
 
 pub struct Container<'a> {
+    pub(crate) options: Options<'a>,
     source: &'a dyn ByteSource,
     limits: Limits,
     members: BTreeMap<String, Member>,
@@ -82,8 +112,41 @@ impl<'a> Container<'a> {
     /// Inspect the directory and check OCF identity. Other local headers,
     /// payloads and descriptors are verified lazily to avoid fetching the book.
     pub fn open(source: &'a dyn ByteSource, limits: Limits, cancel: &Cancellation) -> Result<Self> {
-        let members = directory::read(source, limits, cancel)?;
+        Self::open_with_options(source, limits, cancel, Options::default())
+    }
+
+    pub fn open_with_options(
+        source: &'a dyn ByteSource,
+        limits: Limits,
+        cancel: &Cancellation,
+        options: Options<'a>,
+    ) -> Result<Self> {
+        Self::read_directory(source, limits, cancel, options).inspect_err(|e| {
+            let location = match *e {
+                Error::UnsupportedFlags {
+                    offset,
+                    method,
+                    flags,
+                } => Location::ZipMember {
+                    offset,
+                    method,
+                    flags,
+                },
+                _ => Location::Container,
+            };
+            options.reject(Stage::Probe, location, e);
+        })
+    }
+
+    fn read_directory(
+        source: &'a dyn ByteSource,
+        limits: Limits,
+        cancel: &Cancellation,
+        options: Options<'a>,
+    ) -> Result<Self> {
+        let members = directory::read(source, limits, cancel, options.mode)?;
         let book = Self {
+            options,
             source,
             limits,
             members,
@@ -98,10 +161,10 @@ impl<'a> Container<'a> {
                     ..
                 })
             )
-            || book.read("mimetype", cancel)? != b"application/epub+zip"
         {
             return Err(Error::InvalidContainer);
         }
+        book.read("mimetype", cancel)?;
         Ok(book)
     }
 
@@ -119,12 +182,10 @@ impl<'a> Container<'a> {
         {
             return Err(Error::LimitExceeded);
         }
-        let packed = if let Some(range) = entry.verified_payload.get() {
-            self.source.read(range.clone(), cancel)?
+        let (range, packed) = if let Some(range) = entry.verified_payload.get() {
+            (range.clone(), self.source.read(range.clone(), cancel)?)
         } else {
-            let (range, packed) = directory::read_member(self.source, path, entry, cancel)?;
-            let _ = entry.verified_payload.set(range);
-            packed
+            directory::read_member(self.source, path, entry, cancel)?
         };
         let data = if entry.method == 0 {
             packed
@@ -134,7 +195,26 @@ impl<'a> Container<'a> {
         if data.len() as u64 != entry.size || crc32fast::hash(&data) != entry.crc {
             return Err(Error::CorruptMember);
         }
+        if path == "mimetype" && data != b"application/epub+zip" {
+            return Err(Error::InvalidContainer);
+        }
         cancel.check()?;
+        // A directory entry is only a candidate until its complete payload passes.
+        if entry.verified_payload.set(range).is_ok()
+            && let Some(cause) = entry.recovery
+            && let Some(log) = self.options.diagnostics
+        {
+            log.record(
+                Stage::Member,
+                Location::ZipMember {
+                    offset: entry.offset,
+                    method: entry.method,
+                    flags: entry.flags,
+                },
+                cause,
+                Outcome::Recovered,
+            );
+        }
         Ok(data)
     }
 }

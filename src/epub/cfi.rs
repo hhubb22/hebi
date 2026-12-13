@@ -228,7 +228,7 @@ impl<'a> Index<'a> {
             runs: vec![],
             text: String::new(),
         };
-        let bytes = read_xml(book.book, &chapter.path, cancel)?;
+        let bytes = book.read_content(&chapter.path, cancel)?;
         let source = xml(&bytes)?;
         index.visit(source.root_element(), &mut vec![], &mut vec![])?;
         if index.runs.len() != chapter.texts.len() {
@@ -284,6 +284,15 @@ impl<'a> Index<'a> {
     /// Unnormalized source text in document order, without synthetic separators.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// First readable position at or after an element, including empty anchors.
+    pub fn fragment_point(&self, fragment: &str) -> Option<EpubPoint> {
+        let path = self.chapter.fragments.get(fragment)?;
+        let i = self.chapter.texts.partition_point(|text| text.path < *path);
+        let from = self.runs.get(i)?.byte;
+        let offset = self.text[from..].find(|ch: char| !ch.is_whitespace())?;
+        self.point(from + offset, Bias::After)
     }
 
     /// Convert a UTF-8 byte boundary in `text()` into a native source endpoint.

@@ -11,6 +11,7 @@ pub mod text;
 pub use pages::{ObjectRef, Page, PageTree};
 pub use stream::Stream;
 
+use crate::compat::{Cause, Location, Mode, Options, Outcome, Stage};
 use crate::source::{ByteSource, Cancellation, ReadError};
 use standard::Security;
 use std::cell::RefCell;
@@ -26,7 +27,25 @@ pub enum Error {
     Cycle,
     Limit,
     Unsupported,
+    UnsupportedVersion,
+    TrailingNul,
     Encrypted,
+}
+
+impl From<&Error> for Cause {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::Read(e) => e.into(),
+            Error::Invalid => Self::InvalidStructure,
+            Error::Bounds => Self::Bounds,
+            Error::Cycle => Self::Cycle,
+            Error::Limit => Self::Limit,
+            Error::Unsupported => Self::UnsupportedFeature,
+            Error::UnsupportedVersion => Self::Version,
+            Error::TrailingNul => Self::TrailingNul,
+            Error::Encrypted => Self::Access,
+        }
+    }
 }
 impl From<ReadError> for Error {
     fn from(e: ReadError) -> Self {
@@ -39,6 +58,13 @@ impl From<std::num::TryFromIntError> for Error {
     }
 }
 type Result<T> = std::result::Result<T, Error>;
+
+fn check_version(version: (u8, u8)) -> Result<()> {
+    match version {
+        (1, 0..=7) | (2, 0) => Ok(()),
+        _ => Err(Error::UnsupportedVersion),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Logical(pub u64);
@@ -76,6 +102,7 @@ impl Default for Limits {
 }
 
 pub struct Bootstrap<'a> {
+    pub(crate) options: Options<'a>,
     source: &'a dyn ByteSource,
     limits: Limits,
     header: Physical,
@@ -90,6 +117,27 @@ pub struct Bootstrap<'a> {
 
 impl<'a> Bootstrap<'a> {
     pub fn open(source: &'a dyn ByteSource, cancel: &Cancellation, limits: Limits) -> Result<Self> {
+        Self::open_with_options(source, cancel, limits, Options::default())
+    }
+
+    pub fn open_with_options(
+        source: &'a dyn ByteSource,
+        cancel: &Cancellation,
+        limits: Limits,
+        options: Options<'a>,
+    ) -> Result<Self> {
+        let mut location = Location::PdfHeader;
+        Self::parse(source, cancel, limits, options, &mut location)
+            .inspect_err(|e| options.reject(Stage::Probe, location, e))
+    }
+
+    fn parse(
+        source: &'a dyn ByteSource,
+        cancel: &Cancellation,
+        limits: Limits,
+        options: Options<'a>,
+        location: &mut Location,
+    ) -> Result<Self> {
         let size = source.size();
         let prefix = source.read(0..size.min(1024), cancel)?;
         let (base, version) = prefix
@@ -104,11 +152,21 @@ impl<'a> Bootstrap<'a> {
                 .then(|| (i, (w[5] - b'0', w[7] - b'0')))
             })
             .ok_or(Error::Invalid)?;
+        check_version(version)?;
+        *location = Location::PdfTrailer;
         let tail = source.read(size.saturating_sub(4096)..size, cancel)?;
-        let before_eof = tail
+        // Accept exactly one padding byte after the final EOF line. Never
+        // scan back to an earlier revision or adjust any xref offsets.
+        let end = tail.trim_ascii_end();
+        let unpadded = end.strip_suffix(&[0]);
+        let before_eof = unpadded
+            .unwrap_or(end)
             .trim_ascii_end()
             .strip_suffix(b"%%EOF")
             .ok_or(Error::Invalid)?;
+        if unpadded.is_some() && options.mode == Mode::Strict {
+            return Err(Error::TrailingNul);
+        }
         let pos = before_eof
             .windows(9)
             .rposition(|s| s == b"startxref")
@@ -119,7 +177,9 @@ impl<'a> Bootstrap<'a> {
         if !input.0.iter().copied().all(space) {
             return Err(Error::Invalid);
         }
+        *location = Location::PdfXref;
         let mut pdf = Self {
+            options,
             source,
             limits,
             header: Physical(base as u64),
@@ -200,6 +260,16 @@ impl<'a> Bootstrap<'a> {
                 pdf.entries.entry(n).or_insert(entry);
             }
             cancel.check()?;
+        }
+        if unpadded.is_some()
+            && let Some(log) = options.diagnostics
+        {
+            log.record(
+                Stage::Probe,
+                Location::PdfTrailer,
+                Cause::TrailingNul,
+                Outcome::Recovered,
+            );
         }
         Ok(pdf)
     }

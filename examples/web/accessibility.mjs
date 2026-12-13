@@ -175,7 +175,7 @@ try {
   assert.ok(headerLayout.privacyRightGap < 80, `unexpected #privacy right gap: ${headerLayout.privacyRightGap}`);
   await capture(page, "idle");
 
-  // 2a. Generic error path inside #welcome-status.
+  // 2a. Invalid-document error path inside #welcome-status.
   await page.setInputFiles("#file", {
     name: "corrupt.pdf",
     mimeType: "application/pdf",
@@ -188,7 +188,7 @@ try {
   await assertWelcomeStatus(
     page,
     "无法打开文档",
-    "请检查文件是否完整，或选择其他未加密的 EPUB 或 PDF。",
+    "文档结构有误，请检查文件是否完整。",
   );
   await capture(page, "error-generic");
 

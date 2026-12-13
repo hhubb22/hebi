@@ -1169,3 +1169,59 @@ fn w3c_static_chapters() {
         eprintln!("{name}: {} occurrences", p.reading_order().count());
     }
 }
+
+#[test]
+fn diagnostic_limits_keep_the_rejection_and_never_copy_input_strings() {
+    use hebi::compat::{Cause, Diagnostics, Location, Mode, Options, Outcome};
+
+    let mut body = String::from(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><p>private-text</p>"#,
+    );
+    for i in 0..40 {
+        body.push_str(&format!(r#"<img src="sensitive-{i}.png"/>"#));
+    }
+    body.push_str("</body></html>");
+    let source = chapter_book(
+        r#"<item id="x" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+           <item id="y" href="other.xhtml" media-type="private-type"/>"#,
+        r#"<itemref idref="x"/><itemref idref="y"/>"#,
+        &[
+            (CHAPTER, body.as_bytes()),
+            ("EPUB/other.xhtml", b"private-content"),
+        ],
+    );
+    for mode in [Mode::Strict, Mode::Compatible] {
+        let c = Cancellation::default();
+        let log = Diagnostics::default();
+        let options = Options {
+            mode,
+            diagnostics: Some(&log),
+        };
+        let container =
+            Container::open_with_options(&source, Limits::default(), &c, options).unwrap();
+        let publication = Publication::open(&container, &c).unwrap();
+        let session = public_session();
+        let access = Access::Public(&session);
+        let mut view = publication.static_view(access).unwrap();
+        let id = view.mount(access, OccurrenceId(0), &c).unwrap();
+        assert_eq!(view.chapter(access, id).unwrap().missing.len(), 40);
+        assert!(log.truncated());
+        assert!(view.mount(access, OccurrenceId(1), &c).is_err());
+        let entries = log.entries();
+        assert_eq!(entries.len(), Diagnostics::LIMIT);
+        assert_eq!(entries[0].outcome, Outcome::Degraded);
+        assert_eq!(entries[0].location, Location::Asset { spine: 0, index: 0 });
+        let terminal = entries.last().unwrap();
+        assert_eq!(terminal.outcome, Outcome::Rejected);
+        assert_eq!(terminal.location, Location::Spine(1));
+        assert_eq!(terminal.cause, Cause::MediaType);
+        let json = serde_json::to_string(&log).unwrap();
+        assert!(json.len() < 8192);
+        assert!(!json.contains("private") && !json.contains("sensitive"));
+    }
+}
+
+#[path = "epub/epub2.rs"]
+mod epub2;
+#[path = "epub/flags.rs"]
+mod flags;
