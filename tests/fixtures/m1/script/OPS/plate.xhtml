@@ -1,0 +1,22 @@
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>The lunar cycle</title>
+    <meta name="viewport" content="width=640,height=360"/>
+    <style>
+      body { margin:0; padding:50px; color:#faf4dc; background:#17283f; font:16px/1.5 sans-serif }
+      small { letter-spacing:3px; color:#b6d9d5 }
+      h1 { font:46px Georgia,serif; margin:32px 0 0 }
+      p { margin:10px 0 36px; color:#b6d9d5 }
+      button { border:none; padding:13px 21px; border-radius:24px; background:#faf4dc; color:#17283f; font:bold 15px sans-serif }
+      #moon { position:absolute; top:84px; right:50px; width:192px; height:192px; border-radius:50%; background:#314661; box-shadow:0 0 0 18px #21354d }
+      #moon.lit { background:#ffe5a2; box-shadow:0 0 0 18px #2f404d,0 0 0 38px #233349 }
+    </style>
+    <script src="phase.js"></script>
+  </head>
+  <body>
+    <small>PLATE 01 / LUNATION</small>
+    <h1 id="phase">New moon</h1><p id="note">Day 01 · Dark sky</p>
+    <div id="moon"></div><button>Advance 14 days</button>
+    <noscript><p>See the printed plate.</p></noscript>
+  </body>
+</html>
