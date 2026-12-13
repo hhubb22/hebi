@@ -37,7 +37,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\hosts\desktop\run.ps1 
 - **PDF**：核对 `656 + 4248 = 4904` 的物理交叉引用偏移。检查实际位图上字形附近有墨迹，并在缩放、旋转和重开后反查 `PDF 2.0` 的字形区间 `[10,17)`。offset 原件仅一页，前后按钮均禁用；翻页和按页跳转另用双页原件检查。
 - **资源与生命周期**：同一路径改放另一份书，新窗口不能继承旧修订的高亮，已打开的窗口仍读原快照。固定版式原件检查 CSS 与字体加载。因原样本不含位图，另在独立对照副本中加入刚截取的 PNG 与脚本，检查图片解码、脚本未执行。还检查错属租借、过期帧、截短缓冲、错误步幅、关窗后延迟归还和重复释放。
 
-Windows x64 实测环境：Windows PowerShell 5.1.26100.10248，Rust 1.100.1 MSVC，WebView2 **运行时** 158.0.4370.61。复验时以控制台 `WebView2 … view=…` 为准，SDK 版本不是运行时版本。以上仅覆盖 Windows 上的局部检查，不代表全部[跨宿主样例](m1-fixtures.md)或 macOS/Linux 已验证。
+Windows x64 实测环境：Windows PowerShell 5.1.26100.10248，Rust 1.100.1 MSVC，WebView2 **运行时** 158.0.4370.61。复验时以控制台 `WebView2 … view=…` 为准，SDK 版本不是运行时版本。以上为双窗口专项检查。要覆盖九份主样例、40 个独立锚点和三页保存竞态，使用[完整矩阵入口](m1-fixtures.md#native)的 `-Matrix` 参数并安装 Python 3.10+。结果见 [M1 记录](m1-acceptance.md)。macOS 和 Linux 桌面界面仍未验证。
 
 ## 资源接口与缓冲所有权
 

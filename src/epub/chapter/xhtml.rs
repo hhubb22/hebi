@@ -1,5 +1,5 @@
 use super::*;
-use crate::epub::publication::{HTML, child, read_xml, target, xml};
+use crate::epub::publication::{HTML, child, target, xml};
 use roxmltree::Node;
 use std::fmt::Write;
 
@@ -73,7 +73,7 @@ impl Build<'_> {
         }
         let book = self.publication.book;
         self.charge(book.members[&item.path].size)?;
-        let bytes = read_xml(book, &item.path, self.cancel)?;
+        let bytes = self.publication.read_content(&item.path, self.cancel)?;
         let doc = xml(&bytes)?;
         let root = doc.root_element();
         if !root.has_tag_name((HTML, "html")) {

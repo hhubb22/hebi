@@ -26,3 +26,12 @@ jobs:
       - name: Check M1 fixtures and host evidence rules without external books
         run: python -B scripts/test_verify_m1.py
       - run: cargo build --locked --lib --target wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: '24'
+      - name: Verify both parsing modes without external books
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release --target wasm32-unknown-unknown --example web_reader
+          python3 -B scripts/verify_compat.py > target/compat.json

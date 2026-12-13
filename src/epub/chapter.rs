@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     access::{AccessError, AccessLease, Operation},
+    compat::{Cause, Location, Outcome, Stage},
     session::{InstanceId, Session, State},
 };
 use std::{
@@ -38,6 +39,22 @@ pub enum Error {
     Access(AccessError),
     StaleMount,
     Unavailable(Missing),
+}
+
+impl From<&Missing> for Cause {
+    fn from(reason: &Missing) -> Self {
+        match reason {
+            Missing::Member => Self::MissingMember,
+            Missing::ManifestItem => Self::MissingManifestItem,
+            Missing::MediaType(_) => Self::MediaType,
+            Missing::Encoding => Self::BadEncoding,
+            Missing::FallbackCycle => Self::Cycle,
+            Missing::FallbackDepth => Self::Limit,
+            Missing::Scripting | Missing::Viewport | Missing::ObfuscatedFont => {
+                Self::UnsupportedFeature
+            }
+        }
+    }
 }
 
 impl From<EpubError> for Error {
@@ -163,6 +180,53 @@ impl Publication<'_, '_> {
     }
 
     pub(super) fn prepare_static(
+        &self,
+        occurrence: OccurrenceId,
+        cancel: &Cancellation,
+        omitted: &mut Omitted,
+    ) -> Result<(MountId, Chapter)> {
+        let result = self.build_chapter(occurrence, cancel, omitted);
+        if let Some(log) = self.book.options.diagnostics {
+            let spine = occurrence.0;
+            match &result {
+                Ok((_, chapter)) => {
+                    if let Some(reason) = &omitted.primary {
+                        log.record(
+                            Stage::Chapter,
+                            Location::Spine(spine),
+                            reason.into(),
+                            Outcome::Degraded,
+                        );
+                    }
+                    for (index, reason) in chapter.missing.values().enumerate() {
+                        log.record(
+                            Stage::Chapter,
+                            Location::Asset { spine, index },
+                            reason.into(),
+                            Outcome::Degraded,
+                        );
+                    }
+                }
+                Err(error) => {
+                    let cause = match error {
+                        Error::Epub(e) => e.into(),
+                        Error::Access(_) => Cause::Access,
+                        Error::StaleMount => Cause::Stale,
+                        Error::Unavailable(reason) => reason.into(),
+                    };
+                    log.record(
+                        Stage::Chapter,
+                        Location::Spine(spine),
+                        cause,
+                        Outcome::Rejected,
+                    );
+                }
+            }
+        }
+        result
+    }
+
+    fn build_chapter(
         &self,
         occurrence: OccurrenceId,
         cancel: &Cancellation,

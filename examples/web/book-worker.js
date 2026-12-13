@@ -3,7 +3,7 @@ import { exchange, openSidecars, transact } from "./sidecar.js";
 let api, scope, db;
 function call(command, bytes) {
   const result = exchange(api, command, bytes);
-  if (result.reply.error) throw Error(result.reply.error);
+  if (result.reply.error) throw Object.assign(Error(result.reply.error), { diagnostics: result.reply.diagnostics });
   return result;
 }
 function write(command) {
@@ -21,14 +21,14 @@ async function run({ id, command }) {
         WebAssembly.instantiateStreaming(fetch("/reader.wasm")), file.arrayBuffer(),
       ]);
       api = instance.exports;
-      const { reply } = call({ type: command.type, name: file.name }, new Uint8Array(bytes));
+      const { reply } = call({ type: command.type, name: file.name, mode: command.mode }, new Uint8Array(bytes));
       if (command.type === "openProtected") {
         result = reply;
         break;
       }
       scope = reply.scope;
       db = await openSidecars("hebi-local");
-      result = { ...reply.meta, ...await write({ type: "start" }) };
+      result = { ...reply.meta, diagnostics: reply.diagnostics, ...await write({ type: "start" }) };
       break;
     }
     case "unlock":
@@ -59,5 +59,7 @@ async function run({ id, command }) {
 
 let queue = Promise.resolve();
 self.onmessage = ({ data }) => {
-  queue = queue.then(() => run(data)).catch(error => postMessage({ id: data.id, error: String(error) }));
+  queue = queue.then(() => run(data)).catch(error => postMessage({
+    id: data.id, error: String(error), diagnostics: error.diagnostics,
+  }));
 };
