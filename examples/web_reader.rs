@@ -1,4 +1,4 @@
-//! One public local file per dedicated worker. The pinned task keeps the
+//! One local file per dedicated worker. The pinned task keeps the
 //! borrowed format roots alive between synchronous IndexedDB callbacks.
 #[path = "web/reading.rs"]
 mod reading;
@@ -10,6 +10,7 @@ use std::{
     pin::Pin,
     task::{Context, Poll, Waker},
 };
+use zeroize::Zeroize;
 
 type Task = Pin<Box<dyn Future<Output = Result<(), String>>>>;
 type Request = (reading::Command, Vec<u8>);
@@ -52,18 +53,23 @@ pub extern "C" fn hebi_buffer(size: usize) -> *mut u8 {
 // SAFETY: Unique module export. Only lengths, never host pointers, enter Rust.
 #[unsafe(no_mangle)]
 pub extern "C" fn hebi_apply(header: usize) -> usize {
-    let request = BUFFER.with_borrow(|buf| {
-        let (head, tail) = buf.split_at_checked(header)?;
-        Some((serde_json::from_slice(head).ok()?, tail.to_vec()))
+    let request = BUFFER.with_borrow_mut(|buf| {
+        let (head, tail) = buf.split_at_mut_checked(header)?;
+        let command = serde_json::from_slice(head).ok()?;
+        let bytes = tail.to_vec();
+        if matches!(command, reading::Command::Unlock { .. }) {
+            tail.zeroize();
+        }
+        Some((command, bytes))
     });
     let Some((command, bytes)) = request else {
         return 0;
     };
     TASK.with_borrow_mut(|task| {
-        if let reading::Command::Open { name } = command {
-            *task = Some(Box::pin(reading::run(name, bytes)));
-        } else {
-            NEXT.set(Some((command, bytes)));
+        match command {
+            reading::Command::Open { name } => *task = Some(Box::pin(reading::run(name, bytes))),
+            reading::Command::OpenProtected => *task = Some(Box::pin(reading::protected(bytes))),
+            _ => NEXT.set(Some((command, bytes))),
         }
         // Each call consumes one message and yields at the next receive.
         let Some(running) = task else { return 0 };

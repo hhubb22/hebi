@@ -8,6 +8,7 @@ function notice(text, warning = false) {
 }
 
 function contents(open) {
+  if (open) $("detail")?.remove();
   $("toc").hidden = !open;
   $("contents").setAttribute("aria-expanded", String(open));
 }
@@ -34,6 +35,7 @@ function closeBook(failed = false) {
   }
   delete state.format;
   state.state = failed ? "error" : "idle";
+  $("detail")?.remove();
   stage.replaceChildren();
   contents(false);
   $("toc").replaceChildren();
@@ -130,6 +132,9 @@ function render(index) {
   const frame = ++book.frame;
   const current = () => book === active && frame === book.frame;
   const epub = book.meta.format === "epub";
+  $("detail")?.remove();
+  $("outline")?.remove();
+  $("page")?.querySelectorAll(".region").forEach(button => button.remove());
   book.port?.close();
   book.port = book.pdf = null;
   book.ready = false;
@@ -158,6 +163,7 @@ function render(index) {
       $("toc").querySelector("[aria-current]")?.removeAttribute("aria-current");
       $("toc").children[index].setAttribute("aria-current", "true");
       $("mark").disabled = !book.selection;
+      if (book.pdf) pageDetails(book);
       overlays(result);
       notice(!result.saved ? "其他窗口正在记录进度" : book.meta.restored ? "已恢复进度" : "进度已保存", !result.saved);
       book.meta.restored = false;
@@ -167,6 +173,10 @@ function render(index) {
   request({ type: "render", frame, index, layout }, (data, pixels) => {
     if (!current()) return;
     if (epub) {
+      if (data.fixed) {
+        $("size").value = "固定版式";
+        $("less").disabled = $("more").disabled = true;
+      }
       const track = $("track"), slot = track.children[index];
       track.querySelector("iframe")?.remove();
       track.style.transform = `translateX(${-slot.offsetLeft}px)`;
@@ -184,7 +194,8 @@ function render(index) {
         if (data.type === "key") key(data.key);
       };
       iframe.addEventListener("load", () => {
-        if (current()) iframe.contentWindow.postMessage({ chapter: data, font: book.font }, "*", [port2]);
+        if (current()) iframe.contentWindow.postMessage({ chapter: data, font: book.font, bytes: pixels },
+          "*", pixels ? [port2, pixels.buffer] : [port2]);
       }, { once: true });
       slot.append(iframe);
     } else {
@@ -220,6 +231,86 @@ function drawPage({ width, height, rows, dpr }, pixels) {
   stage.scrollTop = (stage.scrollHeight - stage.clientHeight) / 2;
 }
 
+function pageDetails(book) {
+  const { matrix, details, dpr } = book.pdf;
+  const transform = new DOMMatrix(matrix);
+  const page = $("page");
+  const project = ([x, y]) => {
+    const p = transform.transformPoint({ x, y });
+    return [p.x / dpr, p.y / dpr];
+  };
+  if (details.title) $("title").textContent = details.title;
+  if (details.outline.length) {
+    const list = document.createElement("section");
+    list.id = "outline";
+    list.textContent = "本页目录";
+    for (const entry of details.outline) {
+      const link = document.createElement("button");
+      link.textContent = entry.text;
+      link.onclick = () => {
+        contents(false);
+        select(null);
+        $("destination")?.remove();
+        const [x, y] = project(entry.xyz);
+        const dot = document.createElement("span");
+        dot.id = "destination";
+        dot.style.left = `${x}px`;
+        dot.style.top = `${y}px`;
+        dot.title = entry.text;
+        page.append(dot);
+        dot.scrollIntoView({ block: "center", inline: "center" });
+        notice("已定位到目录位置");
+      };
+      list.append(link);
+    }
+    $("toc").append(list);
+  }
+  // Keep the hit area in the same transformed quadrilateral as the pixels.
+  function region(quad, entry, label) {
+    const points = quad.map(project);
+    const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+    const left = Math.min(...xs), top = Math.min(...ys);
+    const w = Math.max(...xs) - left, h = Math.max(...ys) - top;
+    if (!w || !h) return;
+    const button = document.createElement("button");
+    button.className = "region";
+    button.setAttribute("aria-label", entry.alt || label);
+    button.title = label;
+    Object.assign(button.style, { left: `${left}px`, top: `${top}px`, width: `${w}px`, height: `${h}px`,
+      clipPath: `polygon(${points.map(([x,y]) => `${x-left}px ${y-top}px`).join(",")})` });
+    button.onclick = () => {
+      select(null);
+      $("destination")?.remove();
+      $("detail")?.remove();
+      const card = document.createElement("aside");
+      card.id = "detail";
+      card.setAttribute("role", "status");
+      const close = document.createElement("button");
+      close.setAttribute("aria-label", "关闭详情");
+      close.textContent = "×";
+      close.onclick = () => { card.remove(); button.focus(); };
+      const title = document.createElement("strong");
+      title.textContent = label;
+      card.append(close, title);
+      for (const value of [entry.text, entry.alt]) {
+        if (!value) continue;
+        const line = document.createElement("p");
+        line.textContent = value;
+        card.append(line);
+      }
+      $("reader").append(card);
+    };
+    page.append(button);
+  }
+  for (const figure of details.figures) region(figure.quad, figure, "图片说明");
+  for (const note of details.notes) {
+    if (!note.text) continue;
+    const [x,y,r,t] = note.rect;
+    const quads = note.quads.length ? note.quads : [[[x,y],[r,y],[r,t],[x,t]]];
+    for (const quad of quads) region(quad, note, "原文批注");
+  }
+}
+
 function reveal(range) {
   if (!range) return;
   const { glyphs, dpr } = active.pdf;
@@ -247,6 +338,8 @@ function drawOverlay() {
 
 function lookup(command) {
   if (!active?.ready || !active.pdf) return;
+  $("detail")?.remove();
+  $("destination")?.remove();
   const frame = active.frame;
   request({ ...command, frame }, ({ range, matches }) => {
     if (active.frame !== frame) return;
@@ -292,7 +385,11 @@ window.addEventListener("drop", e => { e.preventDefault(); open(e.dataTransfer.f
 window.addEventListener("pagehide", () => closeBook());
 function key(key) {
   if (!active?.meta) return;
-  if (key === "Escape") contents(false);
+  if (key === "Escape") {
+    contents(false);
+    $("detail")?.remove();
+    $("destination")?.remove();
+  }
   if (key === "ArrowLeft" || key === "ArrowRight") {
     render(active.index + ((key === "ArrowLeft") === !!active.meta.rtl ? 1 : -1));
   }

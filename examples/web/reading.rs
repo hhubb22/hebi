@@ -9,7 +9,6 @@ use hebi::{
             glyphs::{Extraction, TextLayer},
         },
     },
-    raster::{Format, Layout, Surface},
     session::{
         Event, Outcome,
         budget::{BudgetedSession, Reservation},
@@ -23,12 +22,24 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::ops::Range;
 
+#[path = "pdf.rs"]
+mod pdf;
+#[path = "standard.rs"]
+mod standard;
+pub use standard::protected;
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Command {
     Open {
         name: String,
     },
+    OpenProtected,
+    Unlock {
+        owner: bool,
+    },
+    Present,
+    Revoke,
     Start,
     Render {
         frame: u32,
@@ -114,7 +125,7 @@ fn resume(root: &Root<'_>, saved: &Locator, identity: &Identity) -> Result<usize
 
 struct Hits {
     position: Anchor,
-    pdf: Option<TextLayer>,
+    pdf: Option<(TextLayer, Viewport)>,
 }
 
 impl Geometry for Hits {
@@ -143,7 +154,7 @@ impl Geometry for Hits {
                 Some(json!({"start":start,"end":end}))
             }
             (Anchor::Pdf { .. }, Anchor::Pdf { .. }) => {
-                Some(json!(self.pdf.as_ref()?.range(anchor)?))
+                Some(json!(self.pdf.as_ref()?.0.range(anchor)?))
             }
             _ => None,
         }
@@ -155,7 +166,6 @@ struct Book<'a> {
     content: Content<'a>,
     view: ViewId,
     chapter: Option<Box<ChapterInput>>,
-    viewport: Option<Viewport>,
 }
 
 impl Book<'_> {
@@ -213,23 +223,31 @@ impl Book<'_> {
                     .iter()
                     .map(|t| json!({"path":t.path,"text":t.text}))
                     .collect();
+                let mut assets = serde_json::Map::new();
+                let mut bytes = Vec::new();
+                for (url, asset) in &chapter.assets {
+                    let start = bytes.len();
+                    bytes.extend_from_slice(&asset.bytes);
+                    assets.insert(
+                        url.clone(),
+                        json!({"type":asset.media_type,"start":start,"end":bytes.len()}),
+                    );
+                }
                 let body = json!({"occurrence":chapter.occurrence.0,"resource":chapter.path,
-                        "xhtml":chapter.xhtml,"texts":texts});
+                        "xhtml":chapter.xhtml,"texts":texts,"assets":assets,
+                        "viewport":chapter.viewport,"slot":chapter.slot.map(|s|format!("{s:?}")),
+                        "spread":format!("{:?}",chapter.spread),
+                        "fixed":chapter.layout == hebi::epub::publication::Layout::PrePaginated});
                 Ok((
                     body,
-                    Vec::new(),
+                    bytes,
                     Hits {
                         position,
                         pdf: None,
                     },
                 ))
             }
-            Input::Pdf { pdf, page } => {
-                let (body, pixels, hits, viewport) =
-                    render_pdf(pdf, page, layout, job.cancellation())?;
-                self.viewport = Some(viewport);
-                Ok((body, pixels, hits))
-            }
+            Input::Pdf { pdf, page } => render_pdf(pdf, page, layout, job.cancellation()),
         })();
         match result {
             Ok((body, pixels, hits)) => self
@@ -244,7 +262,7 @@ impl Book<'_> {
         }
     }
 
-    fn text(&mut self, frame: u32) -> Option<&TextLayer> {
+    fn pdf(&mut self, frame: u32) -> Option<&(TextLayer, Viewport)> {
         let shown = self.reader.view(self.view, 0)?.displayed()?;
         (shown.pixels == frame).then_some(shown.geometry.pdf.as_ref()?)
     }
@@ -260,8 +278,8 @@ impl Book<'_> {
                 index.locator(identity, anchor, true)
             }
             Selection::Pdf(range) => self
-                .text(frame)
-                .and_then(|text| text.locator(identity, range)),
+                .pdf(frame)
+                .and_then(|(text, _)| text.locator(identity, range)),
         }
         .ok_or_else(|| "invalid selection".into())
     }
@@ -284,7 +302,7 @@ fn render_pdf(
     mut page: Page,
     layout: LayoutOptions,
     cancel: &Cancellation,
-) -> Result<(Value, Vec<u8>, Hits, Viewport)> {
+) -> Result<(Value, Vec<u8>, Hits)> {
     page.rotation = (page.rotation + layout.rotation % 360) % 360;
     let natural = Viewport::new(&page, 1., 1.).map_err(error)?.size();
     let fit = (layout.width / natural[0]).min(layout.height / natural[1]);
@@ -304,37 +322,22 @@ fn render_pdf(
         .glyphs(&page, Extraction::Allowed, cancel)
         .map_err(error)?;
     let prepared = pdf.prepare_page(&page, list, cancel).map_err(error)?;
-    let stride = width as usize * 4;
-    let mut pixels = Vec::with_capacity(stride * height as usize);
     let rows = 256;
-    for y in (0..height).step_by(rows as usize) {
-        let tile = Layout {
-            width,
-            height: (height - y).min(rows),
-            stride,
-            format: Format::Rgba8,
-        };
-        let bytes = vec![255; tile.byte_len().map_err(error)?];
-        let mut surface = Surface::new(tile, bytes.into())
-            .map_err(error)?
-            .with_origin([0, y]);
-        prepared
-            .render(&mut surface, &viewport, cancel)
-            .map_err(error)?;
-        pixels.extend_from_slice(surface.bytes());
-    }
+    let pixels = pdf::paint(&prepared, &viewport, width, height, rows, cancel)?;
     let glyphs: Vec<_> = text
         .glyphs()
         .iter()
         .map(|glyph| {
             json!({
                 "quad":glyph.quad.map(|p|viewport.to_tile(p,[0,0])),"char":glyph.unicode,
-                "origin":glyph.origin,"stream":glyph.stream.0,"index":glyph.index
+                "origin":glyph.origin,"stream":glyph.stream.0,"index":glyph.index,
+                "mcid":glyph.marked.map(|m|m.mcid)
             })
         })
         .collect();
     let xref = pdf.revisions()[0];
     let body = json!({"width":width,"height":height,"dpr":dpr,"rows":rows,"glyphs":glyphs,"page":page.reference.0,
+        "matrix":viewport.transform().0,"scale":scale,"details":pdf::details(pdf,&page,&prepared,cancel)?,
         "header":pdf.header().0,"startxref":xref.0,"physicalXref":pdf.physical(xref).map_err(error)?.0});
     let position = Anchor::Pdf {
         start: hebi::locator::PdfPoint {
@@ -352,9 +355,8 @@ fn render_pdf(
         pixels,
         Hits {
             position,
-            pdf: Some(text),
+            pdf: Some((text, viewport)),
         },
-        viewport,
     ))
 }
 
@@ -421,7 +423,6 @@ pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
         content,
         view,
         chapter: None,
-        viewport: None,
     };
     let mut response = (
         json!({"index":index,"restored":saved.is_some()}),
@@ -459,16 +460,18 @@ pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
                 (body, store.image().map_err(error)?)
             }
             Command::Query { frame, text } => {
-                let ranges = book.text(frame).ok_or("no text layer")?.search(&text);
+                let (layer, _) = book.pdf(frame).ok_or("no text layer")?;
+                let ranges = layer.search(&text);
                 (
                     json!({"range":ranges.first(),"matches":ranges.len()}),
                     vec![],
                 )
             }
             Command::Hit { frame, point } => {
-                let p = book.viewport.ok_or("no viewport")?.to_user(point, [0, 0]);
-                let hit = book.text(frame).ok_or("no text layer")?.hit_test(p);
-                (json!({"range":hit.map(|i|i..i+1)}), vec![])
+                let (layer, viewport) = book.pdf(frame).ok_or("no text layer")?;
+                let p = viewport.to_user(point, [0, 0]);
+                let hit = layer.hit_test(p);
+                (json!({"range":hit.map(|i|i..i+1),"point":p}), vec![])
             }
             Command::Highlight {
                 frame,

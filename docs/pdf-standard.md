@@ -22,4 +22,6 @@
 
 在仓库根目录运行 `cargo test --locked --test pdf_standard`。三项[测试](../tests/pdf_standard.rs)使用自建的两份 CC0-1.0 文件：`page-r6.pdf` 直接存放信息字典，`objects-r6.pdf` 把它放入对象流。两种角色都应读到同一标题并画出蓝色矩形，边界相邻两像素分别为白、蓝。另核对权限收窄、拒绝、到期、撤权、重开和批注快照。测试只使用公开合成数据，不要求真实凭据，也不验证宿主密钥库、崩溃转储或系统缓存的清理。
 
+按 [Web 宿主说明](web-host.md#浏览器复验)构建 WASM、准备浏览器，再执行 `node examples/web/pdf-controls.mjs`。[单页预览](../examples/web/standard.rs)用独立 Worker 读取上面两份文件，解码后保留瓦片，收到 `present` 才按显示许可交付。两种角色均在 200×300 的 Canvas 上显示蓝色矩形；User 禁止建索引，Owner 只在内存中索引标题的两个词。撤权时宿主立即清空画布，执行器销毁文档、瓦片和索引。另在解码与 `present` 之间撤权，检查迟到请求只返回 `stale`、没有像素。测试检查当前来源没有 IndexedDB 数据库，控制台无原文或角色凭据。普通文件选择器不接受加密 PDF。
+
 如需重建，在已安装 `pikepdf==10.18.4` 的环境中执行 `python -B tests/fixtures/m1/standard.py`。[生成器](../tests/fixtures/m1/standard.py)会覆盖两份文件并独立复读。随机盐和初始化向量每次不同，按内容和权限复验，不比较文件摘要。

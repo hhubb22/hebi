@@ -13,6 +13,7 @@ function write(command) {
 async function run({ id, command }) {
   let result, pixels;
   switch (command.type) {
+    case "openProtected":
     case "open": {
       const { file } = command;
       if (file.size > 32 << 20) throw Error("file size");
@@ -20,12 +21,23 @@ async function run({ id, command }) {
         WebAssembly.instantiateStreaming(fetch("/reader.wasm")), file.arrayBuffer(),
       ]);
       api = instance.exports;
-      const { reply } = call({ type: "open", name: file.name }, new Uint8Array(bytes));
+      const { reply } = call({ type: command.type, name: file.name }, new Uint8Array(bytes));
+      if (command.type === "openProtected") {
+        result = reply;
+        break;
+      }
       scope = reply.scope;
       db = await openSidecars("hebi-local");
       result = { ...reply.meta, ...await write({ type: "start" }) };
       break;
     }
+    case "unlock":
+      try {
+        result = call({ type: "unlock", owner: command.owner }, command.input).reply;
+      } finally {
+        command.input.fill(0);
+      }
+      break;
     case "confirm":
       result = await write(command);
       break;
@@ -35,7 +47,7 @@ async function run({ id, command }) {
       break;
     case "close":
       result = call(command).reply;
-      db.close();
+      db?.close();
       break;
     default:
       ({ reply: result, image: pixels } = call(command));

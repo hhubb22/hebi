@@ -15,6 +15,15 @@
 
 `Chapter.occurrence` 是包括非线性项的零基 spine 序号；`path` 是实际选中的 XHTML 成员名。进度要按出现序号区分，不能只用文件名。`texts` 的 `path` 从原文 `html` 元素开始，逐层取零基子节点下标，空白和注释也计数。已删节点用空注释占位。`data-hebi-link` 是 `links` 数组下标：纯片段留在本次出现，显式路径取首个线性出现，没有线性项才取非线性项。抵达后按解码后的 ID 查询 `fragments`。
 
+## 在浏览器和 WebView 中显示
+
+[示例宿主](../examples/web/book.js)每次换章、改字号或变更视口都新建不允许同源访问的 iframe 和消息通道。父页面只接收当前打开实例与当前帧的回执。子帧只运行[固定适配器](../examples/web/chapter.js)和 [CfiMap](../examples/web/cfi-map.js)，不允许出版物脚本。[CSP](../examples/web/chapter.html)默认拒绝加载，仅为样式开放内联声明、为字体和图片开放 `blob:`，不开放联网或读取本地文件。
+
+- 父页面一次交付 `{chapter, font, bytes}` 和一个端口。`chapter.assets` 用本次挂载的完整 URL 作键；各项的 `type` 来自清单，`start..end` 是同一 `Uint8Array` 的半开字节区间。无资源时可以没有 `bytes`。只接入 Rust 重新生成的 XHTML 和 CSS，不能直接传原件。适配器在挂入 DOM 前展开包内样式表、绑定本帧的 Blob URL，离开时撤销。
+- 内联样式、`style` 和包内 CSS 中的 `-epub-writing-mode`、`-epub-text-orientation` 转成标准声明，`sideways-right` 按 `sideways` 处理。触发布局并等待当前字体集和图片解码完成或失败，再经两次动画帧回调报告 `shown`。这不是所需字体确实参与绘制的证明。
+- `fixed` 为真时按 `[宽, 高]` 的 `viewport` 等比缩放并裁剪，不把作者的正文强行排到视口宽度。只在明确指定 `Left` 或 `Right` 且 `spread` 允许时保留对侧空槽；`Auto` 在横屏允许。其余情况居中单页。示例一次只挂一章，不合成两个有内容的页面。
+- 高亮保存源端点，不存屏幕坐标。先用 `map.reveal(range)` 在两个轴上滚动到目标，再取 `map.geometry(range)` 的 `rects` 与 `hit(x, y)`。坐标相对章节视口，单位为 CSS 像素。换帧、字体加载或几何变化后丢弃旧结果，按源端点重投影；固定版式的空槽和裁剪区不能命中正文。
+
 ## IDPF 字体只在章节资源路径上还原
 
 `Publication::open` 读取可选的 `META-INF/encryption.xml`。只支持 `http://www.idpf.org/2008/embedding` 声明的包内 SFNT 字体。`CipherReference` 按容器根目录解析，规范化后必须指向清单中的字体。越界和未声明路径返回 `InvalidPath`，重复登记返回 `DuplicatePath`，其他方案或非字体资源返回 `UnsupportedEncryption`。IDPF 混淆不授予访问权，也不代表支持 Adobe 变体或 LCP。
@@ -33,3 +42,50 @@
 从仓库根目录运行 `cargo test --locked --test epub`。按[离线样例说明](m1-fixtures.md)准备完整语料后，运行 `python -B scripts/verify_m0.py`。脚本在临时目录打包 7 本基线书和 7 本章节对照。[测试](../tests/epub.rs)核对正文源路径、RTL、重复 spine、前缀样式、字体、固定版式和作者回退。需要重开选区时另见 [CFI 与 DOM 映射](epub-cfi.md)。
 
 `ocf-font_obfuscation` 应还原出与普通 Lobster.ttf 摘要相同的字体。单字 `T` 的字形编号为 51，行首 `Th` 塑形后为编号 152 的连字，覆盖两个 UTF-16 码元。`ocf-font_obfuscation_bis` 故意更换了包标识，同一份字体应被拒绝，不能把替代字体计为还原成功。
+
+### 四本主样例和 20 个锚
+
+按 [Web 宿主说明](web-host.md#浏览器复验)构建 `web_reader` 并安装 Playwright Core 和 Chromium。另需上述 W3C 展开目录和可绘制片假名的系统字体。以下命令从仓库根目录运行，每例应退出 0，报告中 `status` 为 `pass`，同轮 `build` 一致。可将 `HEBI_SCREENSHOTS` 设为已存在的目录保留截图。
+
+```sh
+for c in rtl writing orientation font; do
+  python -B scripts/verify_m1.py --case "$c" --host web --driver node examples/web/reading.mjs || exit 1
+done
+```
+
+**WKWebView 和 WebView2 重放步骤**：从空的测试存储开始，在各自宿主中用同版本原件、同一套静态适配器和本机资源桥重做下表。记录宿主与内核版本、构建和输入摘要、实际字体、外层及正文视口、DPR、截图和命中坐标。按[清单](../scripts/m1.json)的 `actions` 顺序操作；页序从 1 起，源路径和 `occurrence` 从 0 起。
+
+| 样例 | 操作与判断 | Linux Chromium 156.0.8078.4 实测 |
+| --- | --- | --- |
+| `rtl` | 前进三次，点目录第 3 项。核对活动槽与正文所属章节、所有槽位的实际横坐标和横排行进方向。 | 1→2→3→4→3，回到 `EPUB/content_003.xhtml`。初始四槽的 x 依次为 151、−667、−1485、−2303；正文横排。 |
+| `writing` | 前进两次再后退。取测试段头两个字及末字的矩形中心，判断行内方向和换行方向。 | 1→2→3→2。横排行的 y 从 301.88 增至 341.42；两页直排的 x 分别为 421.66→342.56 和 239.89→318.98。 |
+| `orientation` | 进入第二章，沿 `vertical-rl` 逐列选「テ」和「T」。检查字形上横笔是朝上还是转向右侧。 | mixed、upright、sideways、sideways-right 的顺时针角度依次为 0/90、0/0、90/90、90/90。 |
+| `font` | 选中完整列表项，核对子帧实际收到的字体摘要、SFNT 轮廓表和该行使用的字体。 | 匹配 `EPUB/fonts/FrankyToys.otf`，SHA-256 前缀 `f917acf2e196`，表 `glyf`，列表项使用自定义字体 `FRANKYTOYSRUS`，报告 52 个字形。 |
+
+1. 依 `anchors` 顺序逐个选中并保存高亮。再次访问时必须找到两个端点都相同的**已恢复高亮**，不能用同字串代替。每次从首字前段、末字后段分别做光标命中，核对源章节、两个节点路径、UTF-16 半开区间和选中文本。跨段换行按一个 LF 记录。
+2. 依次复测初始状态、字号 23→25 px、缩窄视口、延迟字体重排、刷新后重开同一文件。迟到字体由测试宿主提供：每章先用等宽回退排版，再加载仓库内的 `LiberationSans-Regular.ttf`，等待字体就绪并重新测量。确认至少一段几何已变、此前有效的几何查询已失效。重开后核对进度、总高亮数以及各章所有范围。旧通道的选区不能激活新页的高亮按钮。
+3. [驱动](../examples/web/epub.mjs)逐锚输出 `hits`；`evidence.layouts` 按阶段和章节记录字体、正文视口、字号、重排矩形和每个端点的坐标与滚动量。[绘制检查](../examples/web/epub-paint.mjs)只改变选中字的颜色，从截图分离字形笔画；字体证据来自 Chromium 的 `CSS.getPlatformFontsForNode`。没有此接口时，用平台字体检查工具或同一字串在包内字体、强制回退下的字形像素对照验证。仅有声明、下载或加载成功不能通过。
+
+本次 Web 为 **4/4**，五个阶段各 **20/20**（5 + 4 + 8 + 3），不是 100 个不同位置。外层 1120×780→470×820，正文 661×430→406×511，DPR 1。默认正文为 Liberation Serif，片假名为 IPAGothic；迟到的 Liberation Sans 使 `rtl` 首段宽度从 390.08 变为 275。例如 `unusual` 首字的 `[x,y,宽,高]` 依次为 `[249,67.55,13,29]`、`[269,73,14,32]`、`[269,116,14,32]`、`[248,118,14,28]`、`[249,107.09,13,29]`。这些数值用于定位差异，不是跨平台像素阈值。**WKWebView、WebView2 未在此运行**；各自按[宿主结果格式](m1-fixtures.md#接入宿主)独立交付，不能复制 Web 回执。
+
+### 补充样例（不计入 4/4 和 20/20）
+
+下面直接调用同一阅读驱动，每本书独立打开。重放时检查 `fxl` 的首两页、两本 IDPF 的正文引语及参照图。三个结果各自应为 `pass`。
+
+```sh
+PYTHONPATH=scripts python -B - <<'PY'
+import json, subprocess, tempfile
+from pathlib import Path
+from verify_m0 import EPUB, package
+with tempfile.TemporaryDirectory() as folder:
+    for case, book in [('fxl', 'lay-fxl-page-spread-right'), ('idpf', 'ocf-font_obfuscation'),
+                       ('idpf-bis', 'ocf-font_obfuscation_bis')]:
+        path = Path(folder) / (book + '.epub')
+        package(EPUB / book, path)
+        request = dict(host='web', case=case, path=str(path))
+        subprocess.run(['node', 'examples/web/reading.mjs'], input=json.dumps(request).encode(), check=True)
+PY
+```
+
+- `fxl`：900×600 视口裁剪 1200×600 的正文。实测首张绿色页从 x=330.5 开始，左槽空白；下一张粉色页从 x=8 开始、宽 645，正文仍宽 860。左空槽和第二页右边界外 4 px 都是纸色 `[255,254,250]`，都不能命中；两页正文能命中并使用 `STIXTwoText-Regular`。
+- `idpf`：引语使用自定义 `Lobster-Regular`（37 个字形），桥接后字体摘要前缀 `c2f345d8def9`。`idpf-bis` 未交付字体，实测使用系统 `LiberationSerif`（39 个字形）。两本的 295×25 参照图均解码成功，不能把图中文字算作引语的字体证据。

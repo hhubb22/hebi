@@ -1,12 +1,21 @@
 // Bind once to a fresh, static XHTML mount, before any host decoration.
 class CfiMap {
+  static #layout = 0;
+  static {
+    const invalidate = () => CfiMap.#layout++;
+    for (const event of ["resize", "pagehide"]) addEventListener(event, invalidate);
+    for (const event of ["loading", "loadingdone", "loadingerror"]) document.fonts.addEventListener(event, invalidate);
+  }
+
   #root;
+  #fixed;
   #scope;
   #sources = new Map();
   #parts = new WeakMap();
 
-  constructor(root, { occurrence, resource, texts }) {
+  constructor(root, { occurrence, resource, texts, fixed }) {
     this.#root = root;
+    this.#fixed = fixed;
     this.#scope = { occurrence, resource, unit: "Utf16CodeUnit" };
     let base = 0;
     for (const { path, text } of texts) {
@@ -99,8 +108,38 @@ class CfiMap {
     return { kind: "source", start, end };
   }
 
+  reveal(range) {
+    const rect = range.getClientRects()[0];
+    if (!rect) return;
+    const dx = rect.left < 0 || rect.right > innerWidth ? rect.left + (rect.width - innerWidth) / 2 : 0;
+    const dy = rect.top < 0 || rect.bottom > innerHeight ? rect.top + (rect.height - innerHeight) / 2 : 0;
+    if (dx || dy) scrollBy(dx, dy);
+  }
+
+  // Never persist rectangles as anchors. Check the live range as well as
+  // events: synchronous reflow can precede resize and font notifications.
+  geometry(range) {
+    const layout = CfiMap.#layout;
+    const read = () => Array.from(range.getClientRects(), r => [r.x, r.y, r.width, r.height]);
+    const key = rects => JSON.stringify([innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY, rects]);
+    const rects = read(), stamp = key(rects);
+    return { rects, hit: (x, y) => {
+      if (!this.#root.isConnected || CfiMap.#layout !== layout || key(read()) !== stamp) return null;
+      return this.hit(x, y);
+    } };
+  }
+
   hit(x, y) {
     const doc = this.#root.ownerDocument;
+    // Caret APIs can snap the empty facing slot to the nearest text.
+    if (this.#fixed) {
+      const r = this.#root.getBoundingClientRect();
+      if (x < r.left || y < r.top || x >= r.right || y >= r.bottom) return null;
+    }
+    if (!doc.caretPositionFromPoint) {
+      const range = doc.caretRangeFromPoint?.(x, y);
+      return range ? this.read(range) : null;
+    }
     const caret = doc.caretPositionFromPoint(x, y);
     if (!caret) return null;
     const range = doc.createRange();

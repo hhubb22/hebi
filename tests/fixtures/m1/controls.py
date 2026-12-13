@@ -30,21 +30,38 @@ def mini_epub(source):
 
 
 def two_pages():
+    return _pages(("First page", "Second page"))
+
+
+def three_pages():
+    return _pages(("Alpha page", "Bravo page", "Cedar page"))
+
+
+def cropped_page():
+    return _pages(("First page",), "/CropBox [7 17 291 220] /UserUnit 1.5 ",
+                  "0 0 1 rg 111 45 27 19 re f\n")
+
+
+def _pages(titles, attributes="", drawing=""):
+    count = len(titles)
+    kids = " ".join(f"{i + 3} 0 R" for i in range(count))
+    font = 3 + count * 2
     objects = [
         "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+        f"<< /Type /Pages /Count {count} /Kids [{kids}] >>",
     ]
-    for stream in (5, 6):
+    for stream in range(3 + count, font):
         objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 240] "
-                       "/Resources << /Font << /F1 7 0 R >> >> "
+                       f"{attributes}/Resources << /Font << /F1 {font} 0 R >> >> "
                        f"/Contents {stream} 0 R >>")
-    for title in ("First page", "Second page"):
-        data = f"BT /F1 20 Tf 32 160 Td ({title}) Tj ET\n"
+    for title in titles:
+        data = f"BT /F1 20 Tf 32 160 Td ({title}) Tj ET\n{drawing}"
         objects.append(f"<< /Length {len(data)} >>\nstream\n{data}endstream")
     objects.append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-    pdf = "%PDF-1.4\n% Hebi CC0\n"
-    xref = "xref\n0 8\n0000000000 65535 f \n"
+    pdf = ("%PDF-1.6" if attributes else "%PDF-1.4") + "\n% Hebi CC0\n"
+    size = len(objects) + 1
+    xref = f"xref\n0 {size}\n0000000000 65535 f \n"
     for number, body in enumerate(objects, 1):
         xref += f"{len(pdf):010} 00000 n \n"
         pdf += f"{number} 0 obj\n{body}\nendobj\n"
-    return (pdf + xref + f"trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{len(pdf)}\n%%EOF\n").encode("ascii")
+    return (pdf + xref + f"trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{len(pdf)}\n%%EOF\n").encode("ascii")
