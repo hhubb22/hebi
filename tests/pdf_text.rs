@@ -362,3 +362,113 @@ fn utf8_document_outline_and_figure() {
     let (_, marked) = stream.split_once("/MCID 4 >> BDC").unwrap();
     assert!(marked.split_once("EMC").unwrap().0.contains("/Im0 Do"));
 }
+
+#[test]
+fn structure_tree_caches_page_and_form_struct_parents_reads() {
+    let page_count: u32 = 20;
+    let mcids_per_page: u32 = 60;
+    let form_mcids: u32 = 60;
+    let padding = "x".repeat(1024);
+
+    // 1: Catalog, 2: Pages, 3: StructTreeRoot, 4: ParentTree, 5: Form XObject, 6: Form StructElem
+    // For each page p in 0..page_count:
+    //   page_obj = 7 + p * 2
+    //   elem_obj = 7 + p * 2 + 1
+    let page_id = |p: u32| 7 + p * 2;
+    let elem_id = |p: u32| 7 + p * 2 + 1;
+
+    let mut page_kids = String::new();
+    let mut root_kids = String::from("6 0 R ");
+    let mut nums = String::new();
+    for p in 0..page_count {
+        page_kids.push_str(&format!("{} 0 R ", page_id(p)));
+        root_kids.push_str(&format!("{} 0 R ", elem_id(p)));
+        nums.push_str(&format!("{p} ["));
+        for _ in 0..mcids_per_page {
+            nums.push_str(&format!("{} 0 R ", elem_id(p)));
+        }
+        nums.push_str("] ");
+    }
+    nums.push_str(&format!("{page_count} ["));
+    let mut form_k = String::new();
+    for m in 0..form_mcids {
+        nums.push_str("6 0 R ");
+        form_k.push_str(&format!("<</Type/MCR/Stm 5 0 R/MCID {m}>>"));
+    }
+    nums.push(']');
+
+    let mut objects: Vec<String> = vec![
+        "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 3 0 R>>".into(),
+        format!("<</Type/Pages/Count {page_count}/Kids[{page_kids}]>>"),
+        format!("<</Type/StructTreeRoot/ParentTree 4 0 R/K[{root_kids}]>>"),
+        format!("<</Nums[{nums}]>>"),
+        format!(
+            "<</Length 0/Subtype/Form/StructParents {page_count}/Pad({padding})>>\nstream\n\nendstream"
+        ),
+        format!(
+            "<</Type/StructElem/P 3 0 R/S/Sect/Pg {} 0 R/K[{form_k}]>>",
+            page_id(0)
+        ),
+    ];
+
+    let mcids: String = (0..mcids_per_page)
+        .map(|m| m.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    for p in 0..page_count {
+        objects.push(format!(
+            "<</Type/Page/Parent 2 0 R/StructParents {p}/Pad({padding})>>"
+        ));
+        objects.push(format!(
+            "<</Type/StructElem/P 3 0 R/S/P/Pg {} 0 R/K[{mcids}]>>",
+            page_id(p)
+        ));
+    }
+
+    let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+    let source = document(&refs);
+    let c = Cancellation::default();
+    // Without per-ObjectRef caching, 1,260 MCIDs * ~1 KiB > 1.2 MiB would exceed
+    // a 256 KiB decoded_bytes budget. With caching, each page and Form is charged once.
+    let limits = Limits {
+        decoded_bytes: 256 * 1024,
+        ..Limits::default()
+    };
+    let pdf = Bootstrap::open(&source, &c, limits).unwrap();
+    let tree = pdf.structure_tree(&c).unwrap().unwrap();
+    assert_eq!(tree.children.len(), page_count as usize + 1);
+    let StructureKid::Element(form_elem) = &tree.children[0] else {
+        panic!("expected form structure element");
+    };
+    assert_eq!(form_elem.children.len(), form_mcids as usize);
+    assert_eq!(
+        form_elem.children[0],
+        StructureKid::FormContent {
+            page: (page_id(0), 0),
+            stream: (5, 0),
+            mcid: 0,
+        }
+    );
+
+    // Invalid /Type != /Page and /Subtype != /Form are still rejected on first read.
+    let bad_page = document(&[
+        STRUCTURE,
+        PAGES,
+        "<</Type/NotPage/Parent 2 0 R/StructParents 6>>",
+        "<</Type/StructTreeRoot/ParentTree<</Nums[6 [5 0 R]]>>/K 5 0 R>>",
+        "<</P 4 0 R/S/P/Pg 3 0 R/K 0>>",
+    ]);
+    let pdf = Bootstrap::open(&bad_page, &c, Limits::default()).unwrap();
+    assert_eq!(pdf.structure_tree(&c), Err(Error::Invalid));
+
+    let bad_form = document(&[
+        STRUCTURE,
+        PAGES,
+        PAGE,
+        "<</Type/StructTreeRoot/ParentTree<</Nums[7 [5 0 R]]>>/K 5 0 R>>",
+        "<</P 4 0 R/S/P/Pg 3 0 R/K<</Type/MCR/Stm 6 0 R/MCID 0>>>>",
+        "<</Length 0/Subtype/Image/StructParents 7>>\nstream\n\nendstream",
+    ]);
+    let pdf = Bootstrap::open(&bad_form, &c, Limits::default()).unwrap();
+    assert_eq!(pdf.structure_tree(&c), Err(Error::Unsupported));
+}

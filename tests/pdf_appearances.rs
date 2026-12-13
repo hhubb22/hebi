@@ -449,3 +449,292 @@ fn decoded_images_share_a_budget_and_preparation_and_replay_are_cancellable() {
         Err(raster::Error::Cancelled)
     );
 }
+
+struct CountingSource {
+    inner: MemorySource,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl CountingSource {
+    fn new(inner: MemorySource) -> Self {
+        Self {
+            inner,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn take_reads(&self) -> usize {
+        self.reads.swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl ByteSource for CountingSource {
+    fn size(&self) -> u64 {
+        self.inner.size()
+    }
+
+    fn read(
+        &self,
+        range: std::ops::Range<u64>,
+        cancel: &Cancellation,
+    ) -> Result<Vec<u8>, ReadError> {
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.read(range, cancel)
+    }
+}
+
+#[test]
+fn tagged_multipage_turns_use_cached_parent_tree_without_scanning_other_pages() {
+    let page_count: u32 = 200;
+    let mcids_per_page: u32 = 5;
+    let padding = "x".repeat(1024);
+
+    // Object numbering:
+    // 1: Catalog
+    // 2: Pages
+    // 3: StructTreeRoot
+    // 4: Document StructElem
+    // 5: ParentTree
+    // 6: Shared Form XObject (used on page 0)
+    // 7: Form StructElem (owns Form 6 MCID 0 on page 0)
+    // For each page p in 0..page_count:
+    //   page_obj = 8 + p * (2 + mcids_per_page)
+    //   content_obj = page_obj + 1
+    //   elem_obj(m) = page_obj + 2 + m
+    let base: u32 = 8;
+    let stride: u32 = 2 + mcids_per_page;
+    let page_id = |p: u32| base + p * stride;
+    let content_id = |p: u32| page_id(p) + 1;
+    let elem_id = |p: u32, m: u32| page_id(p) + 2 + m;
+
+    let mut page_kids = String::new();
+    let mut doc_kids = String::from("7 0 R ");
+    let mut nums = String::new();
+    for p in 0..page_count {
+        page_kids.push_str(&format!("{} 0 R ", page_id(p)));
+        nums.push_str(&format!("{p} ["));
+        for m in 0..mcids_per_page {
+            let e = elem_id(p, m);
+            doc_kids.push_str(&format!("{e} 0 R "));
+            nums.push_str(&format!("{e} 0 R "));
+        }
+        nums.push_str("] ");
+    }
+    // StructParents key `page_count` belongs to Form 6.
+    nums.push_str(&format!("{page_count} [7 0 R]"));
+
+    let mut objects: Vec<String> = vec![
+        "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 3 0 R>>".into(),
+        format!("<</Type/Pages/Count {page_count}/Kids[{page_kids}]/MediaBox[0 0 12 8]>>"),
+        "<</Type/StructTreeRoot/K 4 0 R/ParentTree 5 0 R>>".into(),
+        format!("<</Type/StructElem/P 3 0 R/S/Document/K[{doc_kids}]>>"),
+        format!("<</Nums[{nums}]>>"),
+        stream(
+            &format!("/Subtype/Form/StructParents {page_count}/BBox[0 0 4 4]"),
+            "/Span<</MCID 0>>BDC 0 0 1 1 re f EMC",
+        ),
+        format!(
+            "<</Type/StructElem/P 4 0 R/S/Span/Pg {} 0 R/K<</Type/MCR/Stm 6 0 R/MCID 0>>>>",
+            page_id(0)
+        ),
+    ];
+
+    for p in 0..page_count {
+        let mut ops = String::new();
+        for m in 0..mcids_per_page {
+            ops.push_str(&format!("/P<</MCID {m}>>BDC 0 0 1 1 re f EMC "));
+        }
+        // Repeat MCID 0 to exercise Interpreter's per-page target cache.
+        ops.push_str("/P<</MCID 0>>BDC 0 0 1 1 re f EMC ");
+        let resources = if p == 0 {
+            ops.push_str("/F Do");
+            "/Resources<</XObject<</F 6 0 R>>>>"
+        } else {
+            "/Resources<<>>"
+        };
+        objects.push(format!(
+            "<</Type/Page/Parent 2 0 R/Contents {} 0 R/StructParents {p}{resources}/Pad({padding})>>",
+            content_id(p)
+        ));
+        objects.push(stream("", &ops));
+        for m in 0..mcids_per_page {
+            objects.push(format!(
+                "<</Type/StructElem/P 4 0 R/S/P/Pg {} 0 R/K {m}>>",
+                page_id(p)
+            ));
+        }
+    }
+
+    let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+    let source = CountingSource::new(document(&refs));
+    let c = Cancellation::default();
+    let pdf = Bootstrap::open(&source, &c, Limits::default()).unwrap();
+    let tree = pdf.page_tree(&c).unwrap();
+    let _ = source.take_reads();
+
+    let mut turn_reads = Vec::new();
+    for p in 0..5u32 {
+        let page = tree.page(p as usize, &c).unwrap();
+        let list = pdf.display_list(&page, &c).unwrap();
+        turn_reads.push(source.take_reads());
+
+        let mut seen = Vec::new();
+        for task in list.tasks() {
+            if matches!(task.operation, Operation::Fill(..)) {
+                let mark = task.state.marked.unwrap();
+                seen.push((mark.form, mark.mcid, mark.structure));
+            }
+        }
+        let mut expected: Vec<_> = (0..mcids_per_page)
+            .map(|m| (None, m, Some((elem_id(p, m), 0))))
+            .collect();
+        expected.push((None, 0, Some((elem_id(p, 0), 0))));
+        if p == 0 {
+            expected.push((Some((6, 0)), 0, Some((7, 0))));
+        }
+        assert_eq!(seen, expected);
+    }
+
+    // Turn 0 loads /ParentTree once; subsequent turns reuse it and read only
+    // the rendered page's objects (near-constant, never scanning all 200 pages).
+    assert!(turn_reads[0] < 100, "first turn reads: {:?}", turn_reads);
+    for &reads in &turn_reads[1..] {
+        assert!(reads < 25, "subsequent turn reads: {:?}", turn_reads);
+    }
+}
+
+#[test]
+fn marked_content_fallbacks_and_structure_errors_match_spec() {
+    let c = Cancellation::default();
+    let run = |objs: &[&str]| -> Result<Vec<Option<(u32, u16)>>, Error> {
+        let source = document(objs);
+        let pdf = Bootstrap::open(&source, &c, Limits::default())?;
+        let page = pdf.page_tree(&c)?.page(0, &c)?;
+        let list = pdf.display_list(&page, &c)?;
+        Ok(list
+            .tasks()
+            .iter()
+            .filter(|t| matches!(t.operation, Operation::Fill(..)))
+            .map(|t| t.state.marked.unwrap().structure)
+            .collect())
+    };
+
+    // Absent /StructTreeRoot -> structure = None.
+    assert_eq!(
+        run(&[
+            CATALOG,
+            PAGES,
+            "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+            &stream("", "/P<</MCID 0>>BDC 0 0 1 1 re f EMC"),
+        ])
+        .unwrap(),
+        [None]
+    );
+
+    // Absent /ParentTree -> structure = None.
+    assert_eq!(
+        run(&[
+            "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>>",
+            PAGES,
+            "<</Type/Page/Parent 2 0 R/Contents 4 0 R/StructParents 0>>",
+            &stream("", "/P<</MCID 0>>BDC 0 0 1 1 re f EMC"),
+            "<</Type/StructTreeRoot>>",
+        ])
+        .unwrap(),
+        [None]
+    );
+
+    // Absent /StructParents -> structure = None.
+    assert_eq!(
+        run(&[
+            "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>>",
+            PAGES,
+            "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+            &stream("", "/P<</MCID 0>>BDC 0 0 1 1 re f EMC"),
+            "<</Type/StructTreeRoot/ParentTree<</Nums[0 [6 0 R]]>>>>",
+            "<</Type/StructElem/P 5 0 R/S/P/Pg 3 0 R/K 0>>",
+        ])
+        .unwrap(),
+        [None]
+    );
+
+    // Null and out-of-bounds MCID entries -> structure = None.
+    assert_eq!(
+        run(&[
+            "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>>",
+            PAGES,
+            "<</Type/Page/Parent 2 0 R/Contents 4 0 R/StructParents 0>>",
+            &stream(
+                "",
+                "/P<</MCID 0>>BDC 0 0 1 1 re f EMC /P<</MCID 5>>BDC 0 0 1 1 re f EMC"
+            ),
+            "<</Type/StructTreeRoot/ParentTree<</Nums[0 [null]]>>>>",
+        ])
+        .unwrap(),
+        [None, None]
+    );
+
+    // /StructElem /P cycle -> Error::Cycle.
+    assert_eq!(
+        run(&[
+            "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>>",
+            PAGES,
+            "<</Type/Page/Parent 2 0 R/Contents 4 0 R/StructParents 0>>",
+            &stream("", "/P<</MCID 0>>BDC 0 0 1 1 re f EMC"),
+            "<</Type/StructTreeRoot/ParentTree<</Nums[0 [6 0 R]]>>>>",
+            "<</Type/StructElem/P 6 0 R/S/P/Pg 3 0 R/K 0>>",
+        ])
+        .unwrap_err(),
+        Error::Cycle
+    );
+
+    // /ParentTree cycle -> Error::Cycle and not cached across calls.
+    let cycle_source = document(&[
+        "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>>",
+        PAGES,
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R/StructParents 0>>",
+        &stream("", "/P<</MCID 0>>BDC 0 0 1 1 re f EMC"),
+        "<</Type/StructTreeRoot/ParentTree 6 0 R>>",
+        "<</Kids[6 0 R]>>",
+    ]);
+    let pdf = Bootstrap::open(&cycle_source, &c, Limits::default()).unwrap();
+    let page = pdf.page_tree(&c).unwrap().page(0, &c).unwrap();
+    assert_eq!(pdf.display_list(&page, &c).unwrap_err(), Error::Cycle);
+    assert_eq!(pdf.display_list(&page, &c).unwrap_err(), Error::Cycle);
+
+    // /MCR with /StmOwn -> Error::Unsupported.
+    assert_eq!(
+        run(&[
+            "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>>",
+            PAGES,
+            "<</Type/Page/Parent 2 0 R/Contents 4 0 R/StructParents 0>>",
+            &stream("", "/P<</MCID 0>>BDC 0 0 1 1 re f EMC"),
+            "<</Type/StructTreeRoot/ParentTree<</Nums[0 [6 0 R]]>>>>",
+            "<</Type/StructElem/P 5 0 R/S/P/Pg 3 0 R/K<</Type/MCR/StmOwn 3 0 R/MCID 0>>>>",
+        ])
+        .unwrap_err(),
+        Error::Unsupported
+    );
+
+    // Nesting past MAX_DEPTH (64) -> Error::Limit.
+    let mut deep: Vec<String> = vec![
+        "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>>".into(),
+        PAGES.into(),
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R/StructParents 0>>".into(),
+        stream("", "/P<</MCID 0>>BDC 0 0 1 1 re f EMC"),
+        "<</Type/StructTreeRoot/ParentTree<</Nums[0 [69 0 R]]>>>>".into(),
+    ];
+    // 64 StructElems (ids 6..=69): id 69 is at depth 64 >= MAX_DEPTH.
+    for id in 6..=69u32 {
+        let parent = id - 1;
+        let k = if id == 69 {
+            "/Pg 3 0 R/K 0".to_string()
+        } else {
+            format!("/K {} 0 R", id + 1)
+        };
+        deep.push(format!("<</Type/StructElem/P {parent} 0 R/S/Div{k}>>"));
+    }
+    let deep_refs: Vec<&str> = deep.iter().map(String::as_str).collect();
+    assert_eq!(run(&deep_refs).unwrap_err(), Error::Limit);
+}

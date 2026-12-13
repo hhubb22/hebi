@@ -1,7 +1,9 @@
 //! Marked content and the document's default optional-content configuration.
 
 use super::*;
-use crate::pdf::text::StructureKid;
+use crate::pdf::syntax::Dict;
+use crate::pdf::text::ParentTreeCache;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MarkedContent {
@@ -13,39 +15,228 @@ pub struct MarkedContent {
     pub structure: Option<ObjectRef>,
 }
 
-pub(super) type Targets = BTreeMap<(Option<ObjectRef>, u32), ObjectRef>;
+#[derive(Default)]
+pub(super) struct TargetCache {
+    parent_tree: Option<Option<Arc<ParentTreeCache>>>,
+    struct_parents: BTreeMap<ObjectRef, Option<u32>>,
+    verified_ancestors: BTreeMap<ObjectRef, usize>,
+    owner_kids: BTreeMap<ObjectRef, BTreeSet<(Option<ObjectRef>, u32)>>,
+    targets: BTreeMap<(Option<ObjectRef>, u32), Option<ObjectRef>>,
+}
 
-fn targets(pdf: &Bootstrap, page: ObjectRef, cancel: &Cancellation) -> Result<Targets> {
-    let mut targets = Targets::new();
-    let Some(tree) = pdf.structure_tree(cancel)? else {
-        return Ok(targets);
-    };
-    let mut pending = vec![(tree.reference, tree.children)];
-    while let Some((owner, children)) = pending.pop() {
-        for kid in children {
-            cancel.check()?;
-            match kid {
-                StructureKid::Element(e) => pending.push((e.reference, e.children)),
-                StructureKid::MarkedContent { page: p, mcid } if p == page => {
-                    targets.insert((None, mcid), owner);
-                }
-                StructureKid::FormContent {
-                    page: p,
-                    stream,
-                    mcid,
-                } if p == page => {
-                    targets.insert((Some(stream), mcid), owner);
-                }
-                _ => (),
-            }
-        }
-    }
-    Ok(targets)
+fn optional_ref(dict: &Dict<'_>, key: &[u8]) -> Result<Option<ObjectRef>> {
+    dict.get(key)
+        .filter(|v| *v != b"null")
+        .map(|v| Cursor(v).reference())
+        .transpose()
 }
 
 pub(super) type Layers = BTreeMap<ObjectRef, bool>;
 
 impl Interpreter<'_, '_> {
+    fn struct_parents(&mut self, form: Option<ObjectRef>) -> Result<Option<u32>> {
+        let container = form.unwrap_or(self.page);
+        if let Some(&key) = self.targets.struct_parents.get(&container) {
+            return Ok(key);
+        }
+        let bytes = match (
+            form,
+            self.pdf
+                .read_object(container, &mut self.references, self.cancel)?,
+        ) {
+            (Some(_), Object::Stream { dictionary, .. }) => dictionary,
+            (None, Object::Value(bytes)) => bytes,
+            _ => return Err(Error::Invalid),
+        };
+        charge(&mut self.resource_bytes, bytes.len())?;
+        let dict = Cursor(&bytes).dict()?;
+        if form.is_some() && dict.get(b"/Subtype") != Some(b"/Form") {
+            return Err(Error::Unsupported);
+        }
+        if form.is_none() && dict.get(b"/Type") != Some(b"/Page") {
+            return Err(Error::Invalid);
+        }
+        let key = dict
+            .optional(b"/StructParents")?
+            .map(u32::try_from)
+            .transpose()?;
+        self.targets.struct_parents.insert(container, key);
+        Ok(key)
+    }
+
+    fn validate_owner(&mut self, owner: ObjectRef, root: ObjectRef) -> Result<()> {
+        if owner == root {
+            return Err(Error::Invalid);
+        }
+        let mut seen = BTreeSet::new();
+        let mut chain = Vec::new();
+        let mut owner_bytes = None;
+        let mut current = owner;
+        let base_depth = loop {
+            if let Some(&depth) = self.targets.verified_ancestors.get(&current) {
+                break depth;
+            }
+            if !seen.insert(current) {
+                return Err(Error::Cycle);
+            }
+            if chain.len() >= MAX_DEPTH {
+                return Err(Error::Limit);
+            }
+            let Object::Value(bytes) =
+                self.pdf
+                    .read_object(current, &mut self.references, self.cancel)?
+            else {
+                return Err(Error::Invalid);
+            };
+            charge(&mut self.resource_bytes, bytes.len())?;
+            let dict = Cursor(&bytes).dict()?;
+            if !matches!(dict.get(b"/Type"), Some(b"/StructElem") | None) {
+                return Err(Error::Invalid);
+            }
+            let role = dict
+                .get(b"/S")
+                .filter(|v| *v != b"null")
+                .ok_or(Error::Invalid)?;
+            let role = self.resolve(role, Some(current))?;
+            if !role.starts_with(b"/") {
+                return Err(Error::Invalid);
+            }
+            let parent = optional_ref(&dict, b"/P")?.ok_or(Error::Invalid)?;
+            chain.push(current);
+            if current == owner {
+                owner_bytes = Some(bytes);
+            }
+            current = parent;
+        };
+        if base_depth + chain.len() >= MAX_DEPTH {
+            return Err(Error::Limit);
+        }
+        for (i, id) in chain.into_iter().rev().enumerate() {
+            self.targets
+                .verified_ancestors
+                .insert(id, base_depth + i + 1);
+        }
+        let owner_bytes = match owner_bytes {
+            Some(bytes) => bytes,
+            None => {
+                let Object::Value(bytes) =
+                    self.pdf
+                        .read_object(owner, &mut self.references, self.cancel)?
+                else {
+                    return Err(Error::Invalid);
+                };
+                charge(&mut self.resource_bytes, bytes.len())?;
+                bytes
+            }
+        };
+        let owner_dict = Cursor(&owner_bytes).dict()?;
+        let owner_page = optional_ref(&owner_dict, b"/Pg")?;
+        let mut kids = BTreeSet::new();
+        if let Some(raw) = owner_dict.get(b"/K").filter(|v| *v != b"null") {
+            let bytes = self.resolve(raw, Some(owner))?;
+            let mut input = Cursor(&bytes);
+            let array = input.consume(b"[");
+            let mut remaining = self.pdf.limits.entries;
+            loop {
+                let resolved;
+                let (source, value) = if array {
+                    input.skip();
+                    if input.consume(b"]") {
+                        break;
+                    }
+                    let item = input.value(0)?;
+                    resolved = self.resolve(item, None)?;
+                    (item, resolved.as_slice())
+                } else {
+                    (raw, bytes.as_slice())
+                };
+                self.cancel.check()?;
+                remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
+                if value.starts_with(b"<<") {
+                    let child = Cursor(value).dict()?;
+                    match child.get(b"/Type") {
+                        Some(b"/StructElem") | None => {
+                            let id = Cursor(source).reference()?;
+                            if id == owner {
+                                return Err(Error::Cycle);
+                            }
+                        }
+                        Some(b"/MCR") => {
+                            if child.get(b"/StmOwn").is_some() {
+                                return Err(Error::Unsupported);
+                            }
+                            let kid_page = optional_ref(&child, b"/Pg")?.or(owner_page);
+                            let kid_stream = optional_ref(&child, b"/Stm")?;
+                            let kid_mcid = u32::try_from(child.number(b"/MCID")?)?;
+                            if kid_page == Some(self.page) {
+                                kids.insert((kid_stream, kid_mcid));
+                            }
+                        }
+                        Some(b"/OBJR") => return Err(Error::Unsupported),
+                        _ => return Err(Error::Invalid),
+                    }
+                } else {
+                    let kid_mcid = u32::try_from(Cursor(value).number()?)?;
+                    if owner_page == Some(self.page) {
+                        kids.insert((None, kid_mcid));
+                    }
+                }
+                if !array {
+                    break;
+                }
+            }
+        }
+        self.targets.owner_kids.insert(owner, kids);
+        Ok(())
+    }
+
+    fn target(&mut self, form: Option<ObjectRef>, mcid: u32) -> Result<Option<ObjectRef>> {
+        if let Some(&structure) = self.targets.targets.get(&(form, mcid)) {
+            return Ok(structure);
+        }
+        let cache = if let Some(cached) = &self.targets.parent_tree {
+            cached.clone()
+        } else {
+            let loaded = self.pdf.parent_tree(self.cancel)?;
+            if let Some(tree) = &loaded {
+                self.targets.verified_ancestors.insert(tree.root, 0);
+            }
+            self.targets.parent_tree = Some(loaded.clone());
+            loaded
+        };
+        let Some(cache) = cache else {
+            self.targets.targets.insert((form, mcid), None);
+            return Ok(None);
+        };
+        let Some(key) = self.struct_parents(form)? else {
+            self.targets.targets.insert((form, mcid), None);
+            return Ok(None);
+        };
+        let Some(owner) = cache
+            .parents
+            .get(&key)
+            .and_then(|refs| refs.get(mcid as usize))
+            .copied()
+            .flatten()
+        else {
+            self.targets.targets.insert((form, mcid), None);
+            return Ok(None);
+        };
+        if !self.targets.owner_kids.contains_key(&owner) {
+            self.validate_owner(owner, cache.root)?;
+        }
+        if !self
+            .targets
+            .owner_kids
+            .get(&owner)
+            .is_some_and(|kids| kids.contains(&(form, mcid)))
+        {
+            return Err(Error::Invalid);
+        }
+        self.targets.targets.insert((form, mcid), Some(owner));
+        Ok(Some(owner))
+    }
+
     pub(super) fn mark(
         &mut self,
         scope: &mut Scope,
@@ -84,17 +275,12 @@ impl Interpreter<'_, '_> {
                 if let Some(mcid) = Cursor(&bytes).dict()?.optional(b"/MCID")? {
                     let mcid = mcid.try_into()?;
                     let form = self.active.last().copied();
-                    if self.targets.is_none() {
-                        self.targets = Some(targets(self.pdf, self.page, self.cancel)?);
-                    }
+                    let structure = self.target(form, mcid)?;
                     state.marked = Some(MarkedContent {
                         page: self.page,
                         form,
                         mcid,
-                        structure: self
-                            .targets
-                            .as_ref()
-                            .and_then(|t| t.get(&(form, mcid)).copied()),
+                        structure,
                     });
                 }
             }
