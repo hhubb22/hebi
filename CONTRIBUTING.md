@@ -36,6 +36,7 @@ cargo build --locked --lib --target wasm32-unknown-unknown
 | --- | --- |
 | 打开、取消与权限 | `cargo test --locked --lib --test source --test budget --test access` |
 | 容器、页树和定位 | `cargo test --locked --lib --test epub --test pdf --test pages --test locator` |
+| 兼容模式、诊断和回归样例 | `cargo test --locked --test compat --test epub --test reading`，再按[兼容性复验](docs/compatibility.md#replay)构建 Web 阅读器并核对两种模式。Linux CI 使用合成输入。 |
 | 视图与设备回执 | `cargo test --locked --test navigation --test presentation` |
 | 像素和刷新区域 | `cargo test --locked --test raster --test eink --test eink_replay -- --show-output`；[软件面板回放](docs/eink.md)另有 release 计量入口。 |
 | EPUB 原生分页和 PDF 页面合成 | `cargo test --locked --test epub_pages --test pdf_glyphs --test pdf_appearances` |
