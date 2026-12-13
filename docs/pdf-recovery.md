@@ -2,6 +2,8 @@
 
 [PS-272](https://linear.app/kakenhe/issue/PS-272) 为 [PS-277](https://linear.app/kakenhe/issue/PS-277) 提供依据。**建议 M2.1 只新增一种修复**，在兼容模式下允许最后的 `startxref` 指向传统表前紧邻的一个换行。先检查最后一节与文件尾是否衔接。四个实现都能在 `stale` 样例上无警告地读出旧页，成功出图不能证明修订完整。本次仅增加研究工具和对照记录，未更改解析器或授权。
 
+当前实现和写回资格见[PS-277 原生复验](pdf-eligibility.md)。下表的旧版误读和拒绝结果保留为实施前基线。
+
 ## 已有路径
 
 [PDF 1.7](https://pdfa.org/resource/iso-32000-1/) 和 [PDF 2.0](https://pdfa.org/resource/iso-32000-2/) 的 §7.5.4–7.5.8 涵盖表、文件尾、增量更新、对象流和交叉引用流。[PDF 2.0 勘误](https://pdf-issues.pdfa.org/32000-2-2020/clause07.html) 还明确了最后一节的偏移、`Prev` 和混合引用的 `XRefStm`。下列结构本身均走 Hebi 的常规读取路径。合成输入只验证列出的结构，未做全文件合规认证。

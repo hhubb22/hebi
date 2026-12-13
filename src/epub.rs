@@ -147,7 +147,7 @@ impl<'a> Container<'a> {
         cancel: &Cancellation,
         options: Options<'a>,
     ) -> Result<Self> {
-        let members = directory::read(source, limits, cancel, options.mode)?;
+        let members = directory::read(source, limits, cancel, options)?;
         let book = Self {
             options,
             source,

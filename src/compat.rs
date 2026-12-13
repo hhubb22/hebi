@@ -89,6 +89,8 @@ pub enum Cause {
     DeflateFlags,
     StoredFlags,
     TrailingNul,
+    EarlyStartxref,
+    RevisionConflict,
     UnsupportedFeature,
     MediaType,
     NoTextAnchor,
@@ -116,11 +118,13 @@ impl Cause {
             Self::DeflateFlags => "epub_deflate_flags",
             Self::StoredFlags => "epub_stored_flags",
             Self::TrailingNul => "pdf_trailing_nul",
+            Self::EarlyStartxref => "pdf_early_startxref",
             Self::UnsupportedFeature | Self::MediaType | Self::NoTextAnchor => {
                 "unsupported_feature"
             }
             Self::MissingMember | Self::MissingManifestItem => "missing_resource",
             Self::BadEncoding
+            | Self::RevisionConflict
             | Self::InvalidStructure
             | Self::InvalidPath
             | Self::Cycle

@@ -2,7 +2,7 @@
 
 本页说明 Hebi 解析器接受的输入、返回的结构和默认限额。打开成功只说明已读取所需结构。按需加载的目录、成员或页面仍可能在访问时失败。
 
-两种[解析模式](compatibility.md)共用下列限额和完整性检查。严格模式保留已支持的历史结构。默认兼容模式另接受下述两种 ZIP 标志组合、OPF 版本值 `3.0` 两侧的 XML 空白，以及 PDF 最终 `%%EOF` 后按 ASCII 空白去尾时剩下的一个 NUL。坐标和修订摘要始终按原字节计算。
+两种[解析模式](compatibility.md)共用下列限额和完整性检查。严格模式保留已支持的历史结构。默认兼容模式另接受下述两种 ZIP 标志组合、OPF 版本值 `3.0` 两侧的 XML 空白，以及 PDF 最终 `%%EOF` 后按 ASCII 空白去尾时剩下的一个 NUL 或[单节传统表的单个 LF 错位](pdf-eligibility.md)。坐标和修订摘要始终按原字节计算。
 
 [EPUB 容器与出版物](#epub) · [PDF 引导与页树](#pdf) · [读取上限](#limits) · [错误处理](#errors)
 
@@ -16,7 +16,7 @@
 
 `paths()` 列出容器路径。`read(path, cancel)` 按需检查本地头、数据边界、输出长度和 CRC。两处头记录的原始标志、方法和名称必须一致。压缩成员从压缩数据起点解码，不能把解压后的偏移直接传给底层字节源。
 
-Stored 允许数据描述符和 UTF-8 标志（掩码 `0x0808`），Deflate 还允许压缩选项（掩码 `0x080e`）。仅在兼容模式下，普通 Deflate 文件及 Stored 的 `mimetype` 可以尝试读取原始标志恰为 `0x0816` 的成员。完整解码须消耗全部压缩字节，通过长度、CRC 和预算检查后才交付。加密、其他未知位和未知压缩方法仍被拒绝。详见[双模式对照](compatibility.md#zip-ncx)。
+Stored 允许数据描述符和 UTF-8 标志（掩码 `0x0808`），Deflate 还允许压缩选项（掩码 `0x080e`）。仅在兼容模式下，普通 Deflate 文件及 Stored 的 `mimetype` 可以尝试读取原始标志恰为 `0x0816` 的成员。相同标志的 Deflate 空目录只接受[已核验的空块](epub-hosts.md)。完整解码须消耗全部压缩字节，通过长度、CRC 和预算检查后才交付。加密、其他未知位和未知压缩方法仍被拒绝。详见[双模式对照](compatibility.md#zip-ncx)。
 
 | 输入 | 解释方式 |
 | --- | --- |
@@ -97,6 +97,7 @@ XML 接受 UTF-8 和带字节序标记的 UTF-16，编码声明须与输入一�
 | `InvalidPublication` | 检查 XML、清单、spine 和导航文档的结构。 |
 | `UnsupportedVersion` | 检查 OPF 版本或 PDF 文件头与目录的版本声明。当前接受 OPF 2.0、3.0、PDF 1.0 至 1.7 和 2.0 的版本标记。版本检查通过后仍需逐项检查能力。 |
 | `UnsupportedFlags` | 严格模式拒绝两种已知的 `0x0816` 组合。按成员偏移、方法和标志核对 ZIP 两处头记录。 |
+| `EarlyStartxref`、`RevisionConflict` | 分别表示传统表前的 LF 错位和修订末节与最后指针冲突。后者在两种模式下都拒绝。 |
 | `VersionPadding`、`TrailingNul` | 严格模式分别拒绝 OPF 版本值外的空白和 PDF 末尾的单个 NUL。 |
 | PDF 的 `Bounds`、`Cycle`、`Invalid` | 先核对页索引和偏移单位，再检查修订链、父子引用和对象生成号。 |
 | `LimitExceeded`、`Limit` | 分别核对 EPUB 或 PDF 上限。先定位超限对象，避免无限制地重试或增大预算。 |

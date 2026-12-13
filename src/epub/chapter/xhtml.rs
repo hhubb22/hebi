@@ -111,7 +111,7 @@ impl Build<'_> {
         if standalone {
             write!(
                 chapter.xhtml,
-                "<html xmlns=\"{HTML}\"><head/><body style=\"margin:0\">"
+                "<html xmlns=\"{HTML}\"><head></head><body style=\"margin:0\">"
             )
             .unwrap();
             self.emit(root, "img", &mut chapter, &mut Vec::new())?;

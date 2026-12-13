@@ -523,6 +523,28 @@ impl Publication<'_, '_> {
         Ok([Step::element(spine), Step::element(item)])
     }
 
+    /// Default progress position for a chapter opened without a fragment.
+    /// Do not confirm an image page until the host has displayed it.
+    pub fn reading_start(&self, chapter: &Chapter, cancel: &Cancellation) -> Result<Anchor> {
+        if chapter.texts.iter().all(|t| t.text.trim().is_empty()) {
+            if !chapter
+                .assets
+                .values()
+                .any(|a| a.media_type.starts_with("image/"))
+            {
+                return Err(Error::Unsupported);
+            }
+            return self.chapter_anchor(chapter, cancel);
+        }
+        let index = Index::new(self, chapter, cancel)?;
+        let start = index
+            .text()
+            .find(|c: char| !c.is_whitespace())
+            .and_then(|byte| index.point(byte, Bias::After))
+            .ok_or(Error::InvalidPublication)?;
+        index.anchor(&start, None).ok_or(Error::InvalidPublication)
+    }
+
     /// Address this mounted chapter's OPF itemref without entering text.
     /// The resource identifies the actual member, including an author fallback.
     pub fn chapter_anchor(&self, chapter: &Chapter, cancel: &Cancellation) -> Result<Anchor> {

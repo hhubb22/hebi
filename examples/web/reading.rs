@@ -462,7 +462,9 @@ fn render_pdf(
     let xref = pdf.revisions()[0];
     let body = json!({"width":width,"height":height,"dpr":dpr,"rows":rows,"glyphs":glyphs,"page":page.reference.0,
         "matrix":viewport.transform().0,"scale":scale,"details":pdf::details(pdf,&page,&prepared,cancel)?,
-        "header":pdf.header().0,"startxref":xref.0,"physicalXref":pdf.physical(xref).map_err(error)?.0});
+        "header":pdf.header().0,"startxref":xref.0,"physicalXref":pdf.physical(xref).map_err(error)?.0,
+        "declaredStartxref":pdf.declared_startxref(),"revisionSources":pdf.revision_sources(),
+        "recovery":pdf.recovery(),"writebackDenied":pdf.check_writeback(None, cancel).err()});
     let position = Anchor::Pdf {
         start: hebi::locator::PdfPoint {
             page: page.reference,

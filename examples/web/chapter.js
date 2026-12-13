@@ -73,6 +73,8 @@ addEventListener("message", async ({ source, ports, data }) => {
     ::highlight(hebi) { background: #ffe190; color: #27291e; }
   `;
   document.head.append(style);
+  // An authored body rule such as 1em outranks the default :where(body).
+  if (!chapter.fixed && !chapter.imageOnly) document.body.style.fontSize = font + "px";
   document.addEventListener("selectionchange", () => {
     if (chapter.fallback || chapter.imageOnly) return;
     const selection = getSelection();

@@ -13,7 +13,7 @@ Hebi 是一个用 Rust 编写的 EPUB 和 PDF 阅读器核心库。它可以读�
 
 想直接打开本地文件，请运行 [Web 阅读器](docs/web-host.md#打开本地文件)。Linux Chromium、[Windows WebView2](docs/desktop-host.md) 和 [iOS 模拟器](docs/ios-host.md) 分别通过 [4 本 EPUB 和 5 份 PDF](docs/m1-fixtures.md) 的阅读与定位。每端核对 20 个 EPUB 锚和 20 个 PDF 锚，并复验并发保存后重开文件的进度和高亮。详见 [M1 验收记录](docs/m1-acceptance.md)。
 
-默认使用[兼容模式](docs/compatibility.md)，也可选择严格模式。兼容模式可处理两种已验证的 ZIP 标志异常、EPUB 3 版本号两侧的空白和 PDF 尾部的单个 NUL。EPUB 目录有坏链接时保留可用条目。Web 阅读器可从失败章节返回目录或继续翻章。宿主可获取结构化诊断，区分恢复、局部降级和拒绝。
+默认使用[兼容模式](docs/compatibility.md)，也可选择严格模式。兼容模式可处理已验证的 ZIP 标志异常、EPUB 3 版本号两侧的空白、PDF 尾部的单个 NUL，以及满足条件的单字节交叉引用偏移。EPUB 目录有坏链接时保留可用条目。Web 阅读器可从失败章节返回目录或继续翻章，详见[原书与公开样本复验](docs/epub-hosts.md)。PDF 可独立[核对原件写回资格](docs/pdf-eligibility.md)，当前阅读流程不修改原件。
 
 当前能力限于已验证的格式和宿主。更多历史编码与异常文件恢复、高级原生排版、PDF 原件写回和签名、复杂字体与过滤器、色彩管理、扩展 DRM、脚本互操作和复杂 OCR 去重均在后续阶段。
 

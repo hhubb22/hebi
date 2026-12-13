@@ -129,13 +129,51 @@ def references(files, pdfjs):
     return report
 
 
+def check(row, data):
+    """Pin the expected revision and decision independently of the parser."""
+    key = row["id"]
+    recovered = {"early": "early_startxref", "early20": "early_startxref", "nul": "trailing_nul"}
+    rejected = {"bad-row": "invalid_structure", "late": "invalid_structure",
+                "bad-prev": "bounds", "bad-index20": "bounds", "cycle": "cycle",
+                "stale": "revision_conflict"}
+    if row["mode"] == "strict":
+        rejected.update(recovered)
+    entries = row["diagnostics"]["entries"]
+    if key in rejected:
+        stage = "render" if key == "bad-index20" else "open"
+        if (row["result"] != "rejected" or row["stage"] != stage or
+                [(d["cause"], d["outcome"]) for d in entries] != [(rejected[key], "rejected")]):
+            raise ValueError(row)
+        return
+    recovery = recovered.get(key)
+    expected = [(recovery, "recovered")] if recovery else []
+    if ([(d["cause"], d["outcome"]) for d in entries] != expected or
+            row["result"] != "pixels" or row["page"] != (5 if key in ("update17", "hybrid17") else 3)):
+        raise ValueError(row)
+    declared = int(data.rsplit(b"startxref", 1)[1].split()[0])
+    actual = declared + int(recovery == "early_startxref")
+    physical = actual + data.index(b"%PDF-")
+    sources = ["table"]
+    if key == "stream20":
+        sources = ["stream"]
+    elif key == "update17":
+        sources = ["table", "table"]
+    elif key == "hybrid17":
+        sources = [{"hybrid": {"supplement": data.index(b"8 0 obj")}}, "table"]
+    if row["pdf"] != dict(sha256=sha256(data).hexdigest(), declaredStartxref=declared,
+                          startxref=actual, physicalXref=physical, revisionSources=sources,
+                          recovery=recovery, writebackDenied="recovered" if recovery else "permission"):
+        raise ValueError(row)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pdfjs", type=Path, help="also run PyMuPDF, pypdfium2 and this pdf.mjs")
+    parser.add_argument("--check", action="store_true", help="require M2.1 reading and writeback decisions")
     args = parser.parse_args()
     samples = cases()
     files = {k: base64.b64encode(v).decode() for k, v in samples.items()}
-    requests = [dict(id=k, data=v, mode=m) for k, v in files.items() for m in MODES]
+    requests = [dict(id=k, data=v, mode=m, checkPdf=True) for k, v in files.items() for m in MODES]
     lines = subprocess.check_output(
         ["node", "scripts/compat.mjs", str(WASM)], cwd=ROOT, input=json.dumps(requests).encode(),
         timeout=60,
@@ -145,6 +183,8 @@ def main():
         result = json.loads(line)
         if (result["id"], result["mode"]) != (request["id"], request["mode"]) or "failure" in result:
             raise RuntimeError(result)
+        if args.check:
+            check(result, samples[request["id"]])
         results.append(result)
     report = dict(wasm=sha256(WASM.read_bytes()).hexdigest(),
                   sha256={k: sha256(v).hexdigest() for k, v in samples.items()}, hebi=results)
