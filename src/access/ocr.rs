@@ -1,7 +1,7 @@
 use super::{AccessError, AccessLease, Operation, Protected, Session};
 
 /// A half-open pixel rectangle in a particular page raster.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Region {
     pub page: u64,
     pub raster: u64,
@@ -48,7 +48,7 @@ impl AccessLease {
     ) -> Result<impl Future<Output = Result<Protected<O::Output>, AccessError>> + use<O>, AccessError>
     {
         self.validate(session, now, page, Operation::Ocr)?;
-        if !self.grant.ocr_regions.contains(&region) {
+        if !self.ocr_regions.contains(&region) {
             return Err(AccessError::Denied);
         }
         let page = &page.value;

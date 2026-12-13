@@ -11,7 +11,7 @@ pub use content::MarkedContent;
 pub use image::Image;
 pub use render::Viewport;
 
-use super::pages::{Object, real, reference};
+use super::pages::{Object, real};
 use super::{Bootstrap, Budget, Cancellation, Cursor, Error, ObjectRef, Page, Result, Stream};
 use crate::raster::{Affine, FillRule, MAX_COMMANDS, MAX_DASH, PathCommand, Point};
 use std::collections::BTreeMap;
@@ -511,7 +511,7 @@ impl Interpreter<'_, '_> {
 
     fn xobject(&mut self, loc: Location, parent: &State, name: &[u8]) -> Result<()> {
         let raw = self.resource(parent, b"/XObject", name)?;
-        let id = reference(&mut Cursor(&raw))?;
+        let id = Cursor(&raw).reference()?;
         self.invoke(loc, parent, name, id, None)
     }
 
