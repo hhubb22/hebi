@@ -13,8 +13,9 @@ pub use stream::Stream;
 
 use crate::source::{ByteSource, Cancellation, ReadError};
 use standard::Security;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use stream::Budget;
+use stream::{Budget, ObjStmCache};
 use syntax::{Cursor, Dict, space};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -84,6 +85,7 @@ pub struct Bootstrap<'a> {
     info: Option<ObjectRef>,
     security: Security,
     entries: BTreeMap<u32, Entry>,
+    objstm_cache: RefCell<Option<Box<ObjStmCache>>>,
 }
 
 impl<'a> Bootstrap<'a> {
@@ -127,6 +129,7 @@ impl<'a> Bootstrap<'a> {
             info: None,
             security: Security::Plain,
             entries: BTreeMap::new(),
+            objstm_cache: RefCell::new(None),
         };
         let mut info_seen = false;
         let mut visited = BTreeSet::new();
