@@ -61,18 +61,33 @@ addEventListener("message", async ({ source, ports, data }) => {
   document.replaceChild(root, document.documentElement);
   const map = new CfiMap(root, chapter);
   const style = document.createElement("style");
+  let baseLoaded;
   if (chapter.fixed) fixedPage(root, chapter);
-  else style.textContent = `
-    :where(body) { margin: 0; color: #292c26; font: ${font}px/1.72 Georgia, 'Liberation Serif', IPAGothic, serif;
-      overflow-wrap: anywhere; padding-inline: 1px; }
+  else {
+    if (!document.head.querySelector('meta[name="viewport"]')) {
+      const meta = document.createElementNS(root.namespaceURI, "meta");
+      meta.setAttribute("name", "viewport");
+      meta.setAttribute("content", "width=device-width, initial-scale=1");
+      document.head.append(meta);
+    }
+    const base = document.createElementNS(root.namespaceURI, "link");
+    base.setAttribute("rel", "stylesheet");
+    base.setAttribute("href", "/reader-base.css");
+    baseLoaded = new Promise(resolve => { base.onload = base.onerror = resolve; });
+    document.head.append(base);
+    style.textContent = `
+    :root { --hebi-font-size: ${font / 16}rem; --hebi-line-height: 1.72; }
+    :where(body) { color: #292c26; font-family: Georgia, 'Liberation Serif', IPAGothic, serif; padding-inline: 1px; }
     :where(p) { margin: 0; margin-block-end: 1em; }
     :where(img) { max-inline-size: 100%; }
   `;
+  }
   style.textContent += `
     ::selection { background: #c9dfd2; }
     ::highlight(hebi) { background: #ffe190; color: #27291e; }
   `;
   document.head.append(style);
+  if (baseLoaded) await baseLoaded;
   document.addEventListener("selectionchange", () => {
     const selection = getSelection();
     const hit = !selection.isCollapsed && map.read(selection.getRangeAt(0));

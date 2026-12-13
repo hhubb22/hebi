@@ -10,6 +10,8 @@ export async function serve(port = 0) {
     const type = file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "text/html";
     assets.set(file === "index.html" ? "/" : `/${file}`, [type, new URL(file, import.meta.url)]);
   }
+  assets.set("/reader-base.css", ["text/css",
+    new URL("../../assets/reader-base.css", import.meta.url)]);
   assets.set("/reader.wasm", ["application/wasm",
     new URL("../../target/wasm32-unknown-unknown/release/examples/web_reader.wasm", import.meta.url)]);
   const server = createServer((req, res) => {

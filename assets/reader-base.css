@@ -1,0 +1,31 @@
+/* Shared responsive viewport and typography contract for Hebi reader hosts. */
+:root {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  --hebi-font-size: 1rem;
+  --hebi-line-height: 1.5;
+}
+
+*, *::before, *::after {
+  box-sizing: inherit;
+}
+
+:where(body) {
+  margin: 0;
+  width: 100%;
+  max-width: 100%;
+  font-size: var(--hebi-font-size, 1rem);
+  line-height: var(--hebi-line-height, 1.5);
+  overflow-wrap: anywhere;
+}
+
+:where(article, p) {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+:where(img, svg, video, canvas) {
+  max-width: 100%;
+  height: auto;
+}

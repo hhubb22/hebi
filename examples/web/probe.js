@@ -32,8 +32,12 @@ class Reader {
   async mount() {
     const { frame, channel } = this;
     frame.sandbox = "allow-scripts";
-    frame.width = 760;
-    frame.height = 240;
+    frame.style.display = "block";
+    frame.style.boxSizing = "border-box";
+    frame.style.width = "100%";
+    frame.style.maxWidth = "100%";
+    frame.style.minHeight = "15rem";
+    frame.style.border = "0";
     frame.srcdoc = await (await fetch("/reader.html")).text();
     const loaded = new Promise(resolve => frame.onload = resolve);
     document.body.append(frame);
@@ -59,9 +63,19 @@ class Reader {
     return this.request({ type: "content", ...chapter });
   }
 
-  measure(width, source = anchor) {
-    this.frame.width = width;
-    return this.request({ type: "measure", width, layout: ++this.layout, anchor: source });
+  async measure(width, source = anchor) {
+    const prevWidth = this.frame.style.width;
+    const prevMaxWidth = this.frame.style.maxWidth;
+    if (typeof width === "number") {
+      this.frame.style.width = `${width}px`;
+      this.frame.style.maxWidth = "none";
+    }
+    try {
+      return await this.request({ type: "measure", width, layout: ++this.layout, anchor: source });
+    } finally {
+      this.frame.style.width = prevWidth;
+      this.frame.style.maxWidth = prevMaxWidth;
+    }
   }
 
   current(port, reply) {

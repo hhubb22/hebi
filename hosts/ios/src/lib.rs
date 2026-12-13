@@ -9,11 +9,19 @@ use std::sync::{Arc, Mutex};
 uniffi::setup_scaffolding!();
 
 const URL: &str = "hebi-reader://book/chapter.html";
-const HTML: &str = r#"<!DOCTYPE html><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<style>body{font:16px/24px monospace;margin:0}p{margin:0}</style>
-<p id="source">Read this short line and follow the anchor</p>"#;
+const SOURCE_PARAGRAPH: &str = r#"<p id="source">Read this short line and follow the anchor</p>"#;
+
+fn chapter_html() -> String {
+    format!(
+        "<!DOCTYPE html><meta charset=\"utf-8\">\n\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n\
+<style>{}\nbody{{font-family:monospace}}p{{margin:0}}</style>\n\
+{}",
+        hebi::READER_BASE_CSS,
+        SOURCE_PARAGRAPH,
+    )
+}
 
 #[derive(uniffi::Record)]
 pub struct Anchor {
@@ -52,14 +60,14 @@ impl ReaderView {
 
     pub fn resource(&self, url: String) -> Option<Vec<u8>> {
         let state = self.0.lock().ok()?;
-        (!state.closed && url == URL).then(|| HTML.as_bytes().to_vec())
+        (!state.closed && url == URL).then(|| chapter_html().into_bytes())
     }
 
     pub fn anchor(&self) -> Option<Anchor> {
         if self.0.lock().ok()?.closed {
             return None;
         }
-        let prefix = HTML
+        let prefix = SOURCE_PARAGRAPH
             .split_once(r#"id="source">"#)?
             .1
             .split_once("anchor")?
@@ -141,5 +149,26 @@ mod tests {
         assert!(view.resource(URL.into()).is_none());
         assert!(view.release_frame(current.lease));
         assert!(!view.release_frame(current.lease));
+    }
+
+    #[test]
+    fn chapter_html_uses_shared_responsive_stylesheet_and_preserves_anchor() {
+        let view = ReaderView::new();
+        let html = String::from_utf8(view.resource(URL.into()).unwrap()).unwrap();
+        assert!(
+            html.contains(
+                r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#
+            )
+        );
+        assert!(html.contains("default-src 'none'; style-src 'unsafe-inline'"));
+        assert!(html.contains(hebi::READER_BASE_CSS));
+        assert!(!html.contains("16px"));
+        assert!(!html.contains("24px"));
+        let anchor = view.anchor().unwrap();
+        assert_eq!(anchor.element, "source");
+        let text = html.split_once(r#"id="source">"#).unwrap().1;
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let slice = String::from_utf16(&utf16[anchor.start as usize..anchor.end as usize]).unwrap();
+        assert_eq!(slice, "anchor");
     }
 }
