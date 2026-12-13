@@ -1,3 +1,6 @@
+#[path = "support/session.rs"]
+mod session_support;
+
 use hebi::{
     access::{AccessError, AccessLease, Grant, Operation, Policy, Provider, Reply},
     epub::{
@@ -8,6 +11,7 @@ use hebi::{
     session::{Event, InstanceId, Notice, Outcome, Session},
     source::{ByteSource, Cancellation, MemorySource, ReadError},
 };
+use session_support::public_session;
 use std::{cell::RefCell, ops::Range};
 
 const XML: &str = "META-INF/container.xml";
@@ -328,22 +332,6 @@ fn zip64_uses_full_width_member_and_directory_offsets() {
     let cancel = Cancellation::default();
     let book = Container::open(&source, Limits::default(), &cancel).unwrap();
     assert_eq!(book.read(XML, &cancel).unwrap(), b"<container/>");
-}
-
-fn public_session() -> Session {
-    let mut session = Session::default();
-    let probe = session.step(Event::Open { source: 1 }).effect.unwrap();
-    let root = session
-        .step(Event::Complete(probe.id, Outcome::Public))
-        .effect
-        .unwrap();
-    assert_eq!(
-        session
-            .step(Event::Complete(root.id, Outcome::RootReady))
-            .notice,
-        Some(Notice::Ready)
-    );
-    session
 }
 
 // Synthetic inputs exercise rejection, stale handles and path resolution.

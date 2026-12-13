@@ -1,5 +1,7 @@
 #[path = "../examples/web/cfi_fixture.rs"]
 mod fixture;
+#[path = "support/session.rs"]
+mod session_support;
 
 use hebi::{
     epub::{
@@ -12,7 +14,6 @@ use hebi::{
     },
     locator::{Anchor, Bias, Identity, Locator, Record, Revision},
     raster::Format,
-    session::{Event, Notice, Outcome, Session},
     source::{ByteSource, Cancellation, MemorySource, ReadError},
 };
 use std::{cell::Cell, ops::Range};
@@ -26,22 +27,6 @@ fn identity() -> Identity {
     }
 }
 
-fn ready() -> Session {
-    let mut session = Session::default();
-    let probe = session.step(Event::Open { source: 1 }).effect.unwrap();
-    let root = session
-        .step(Event::Complete(probe.id, Outcome::Public))
-        .effect
-        .unwrap();
-    assert_eq!(
-        session
-            .step(Event::Complete(root.id, Outcome::RootReady))
-            .notice,
-        Some(Notice::Ready)
-    );
-    session
-}
-
 fn open(
     source: &dyn ByteSource,
     test: impl FnOnce(&Publication<'_, '_>, Access<'_>, &Cancellation),
@@ -49,7 +34,11 @@ fn open(
     let c = Cancellation::default();
     let container = Container::open(source, Default::default(), &c).unwrap();
     let book = Publication::open(&container, &c).unwrap();
-    test(&book, Access::Public(&ready()), &c);
+    test(
+        &book,
+        Access::Public(&session_support::public_session()),
+        &c,
+    );
 }
 
 fn w3c(name: &str) -> MemorySource {
@@ -144,7 +133,11 @@ fn rapid_input_resolves_both_breaks_but_commits_only_the_final_frame() {
         assert!(pager.render(a, [17, 13], c).unwrap().is_none());
         pager.suspend_hits();
         assert!(pager.hit_test(a, [2., 2.], c).unwrap().is_none());
-        assert!(pager.view(Access::Public(&ready())).is_err());
+        assert!(
+            pager
+                .view(Access::Public(&session_support::public_session()))
+                .is_err()
+        );
     });
 }
 
