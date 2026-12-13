@@ -423,31 +423,31 @@ impl Book<'_> {
 
 fn render_pdf(
     pdf: &Bootstrap<'_>,
-    mut page: Page,
+    page: Page,
     layout: LayoutOptions,
     cancel: &Cancellation,
 ) -> Result<(Value, Vec<u8>, Hits)> {
-    page.rotation = (page.rotation + layout.rotation % 360) % 360;
-    let natural = Viewport::new(&page, 1., 1.).map_err(error)?.size();
-    let fit = (layout.width / natural[0]).min(layout.height / natural[1]);
-    // Reduce sampling density before changing the logical zoom on a HiDPI screen.
-    let scale = fit * layout.zoom;
-    let [w, h] = natural.map(|n| n * scale);
-    let dpr = layout
-        .dpr
-        .min((8_000_000. / (w * h)).sqrt())
-        .min(8192. / w.max(h));
-    let viewport = Viewport::new(&page, scale, dpr).map_err(error)?;
-    let [width, height] = viewport.size().map(|n| n.ceil() as u32);
-    if u64::from(width) * u64::from(height) > 8 << 20 {
-        return Err("pixel limit".into());
-    }
+    let fitted = Viewport::fit(
+        &page,
+        [layout.width, layout.height],
+        layout.zoom,
+        layout.rotation % 360,
+        layout.dpr,
+    )
+    .map_err(|e| match e {
+        hebi::pdf::Error::Limit => "pixel limit".into(),
+        other => error(other),
+    })?;
+    let viewport = fitted.viewport;
+    let [width, height] = fitted.size;
     let (list, text) = pdf
         .glyphs(&page, Extraction::Allowed, cancel)
         .map_err(error)?;
     let prepared = pdf.prepare_page(&page, list, cancel).map_err(error)?;
     let rows = 256;
-    let pixels = pdf::paint(&prepared, &viewport, width, height, rows, cancel)?;
+    let (pixels, _) = prepared
+        .render_rgba8(&viewport, fitted.size, rows, cancel)
+        .map_err(error)?;
     let glyphs: Vec<_> = text
         .glyphs()
         .iter()
@@ -459,23 +459,13 @@ fn render_pdf(
             })
         })
         .collect();
-    let xref = pdf.revisions()[0];
-    let body = json!({"width":width,"height":height,"dpr":dpr,"rows":rows,"glyphs":glyphs,"page":page.reference.0,
-        "matrix":viewport.transform().0,"scale":scale,"details":pdf::details(pdf,&page,&prepared,cancel)?,
+    let xref = pdf.latest_revision().ok_or("missing revision")?;
+    let body = json!({"width":width,"height":height,"dpr":fitted.dpr,"rows":rows,"glyphs":glyphs,"page":page.reference.0,
+        "matrix":viewport.transform().0,"scale":fitted.scale,"details":pdf::details(pdf,&page,&prepared,cancel)?,
         "header":pdf.header().0,"startxref":xref.0,"physicalXref":pdf.physical(xref).map_err(error)?.0,
         "declaredStartxref":pdf.declared_startxref(),"revisionSources":pdf.revision_sources(),
         "recovery":pdf.recovery(),"writebackDenied":pdf.check_writeback(None, cancel).err()});
-    let position = Anchor::Pdf {
-        start: hebi::locator::PdfPoint {
-            page: page.reference,
-            destination: None,
-            quads: vec![],
-            structure: None,
-            mcid: None,
-            glyph: None,
-        },
-        end: None,
-    };
+    let position = Anchor::pdf_page(page.reference);
     Ok((
         body,
         pixels,

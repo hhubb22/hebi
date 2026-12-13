@@ -144,6 +144,17 @@ impl EpubPoint {
 }
 
 impl PdfPoint {
+    pub fn page(page: ObjectRef) -> Self {
+        Self {
+            page,
+            destination: None,
+            quads: Vec::new(),
+            structure: None,
+            mcid: None,
+            glyph: None,
+        }
+    }
+
     fn valid(&self) -> bool {
         self.page.0 != 0
             && self.structure.is_none_or(|id| id.0 != 0)
@@ -154,6 +165,13 @@ impl PdfPoint {
 }
 
 impl Anchor {
+    pub fn pdf_page(page: ObjectRef) -> Self {
+        Self::Pdf {
+            start: PdfPoint::page(page),
+            end: None,
+        }
+    }
+
     // A quote must never convert a range into a point, or swap formats.
     fn compatible(&self, other: &Self) -> bool {
         match (self, other) {

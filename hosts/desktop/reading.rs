@@ -2,7 +2,7 @@
 use super::{Receiver, Reply, Sender, fresh};
 use hebi::{
     epub::{cfi::Index, chapter::Chapter, publication::Progression},
-    locator::{Anchor, Context, EpubPoint, Identity, Locator, PdfPoint, Resolution},
+    locator::{Anchor, Context, EpubPoint, Identity, Locator, Resolution},
     pdf::{
         Bootstrap, Page,
         graphics::{
@@ -10,7 +10,7 @@ use hebi::{
             glyphs::{Extraction, TextLayer},
         },
     },
-    raster::{Format, Layout, Surface},
+    raster::Surface,
     session::{
         Event, Outcome,
         budget::{BudgetedSession, Reservation},
@@ -367,26 +367,16 @@ fn render_pdf(
     cancel: &Cancellation,
 ) -> Option<(Value, Hits, Vec<Surface>)> {
     page.rotation = (page.rotation + rotation % 360) % 360;
-    let viewport = Viewport::new(&page, scale, 1.).ok()?;
-    let [width, height] = viewport.size().map(|n| n.ceil() as u32);
-    if width.max(height) > 8192 || width * height > 8 << 20 {
-        return None;
-    }
+    let (viewport, [width, height]) =
+        Viewport::bounded(&page, scale, 1., Viewport::MAX_EDGE, Viewport::MAX_PIXELS).ok()?;
     let (list, text) = pdf.glyphs(&page, Extraction::Allowed, cancel).ok()?;
     let prepared = pdf.prepare_page(&page, list, cancel).ok()?;
-    let mut tiles = vec![];
-    for y in (0..height).step_by(ROWS as usize) {
-        let layout = Layout {
-            width,
-            height: ROWS.min(height - y),
-            stride: width as usize * 4,
-            format: Format::Rgba8,
-        };
-        let bytes = vec![255; layout.byte_len().ok()?];
-        let mut tile = Surface::new(layout, bytes.into()).ok()?.with_origin([0, y]);
-        prepared.render(&mut tile, &viewport, cancel).ok()?;
-        tiles.push(tile);
-    }
+    let mut tiles = Vec::new();
+    prepared
+        .render_rgba8_bands(&viewport, [width, height], ROWS, cancel, |tile| {
+            tiles.push(tile);
+        })
+        .ok()?;
     let glyphs: Vec<_> = text
         .glyphs()
         .iter()
@@ -397,21 +387,11 @@ fn render_pdf(
             })
         })
         .collect();
-    let xref = *pdf.revisions().first()?;
+    let xref = pdf.latest_revision()?;
     let body = json!({"width":width,"height":height,"rows":ROWS,"glyphs":glyphs,"page":page.reference.0,
         "matrix":viewport.transform().0,"details":metadata::details(pdf,&page,&prepared,cancel).ok()?,
         "header":pdf.header().0,"startxref":xref.0,"physicalXref":pdf.physical(xref).ok()?.0});
-    let position = Anchor::Pdf {
-        start: PdfPoint {
-            page: page.reference,
-            destination: None,
-            quads: vec![],
-            structure: None,
-            mcid: None,
-            glyph: None,
-        },
-        end: None,
-    };
+    let position = Anchor::pdf_page(page.reference);
     Some((
         body,
         Hits {

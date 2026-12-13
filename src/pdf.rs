@@ -384,6 +384,10 @@ impl<'a> Bootstrap<'a> {
     pub fn revisions(&self) -> &[Logical] {
         &self.revisions
     }
+    /// The newest revision's startxref offset, if any.
+    pub fn latest_revision(&self) -> Option<Logical> {
+        self.revisions.first().copied()
+    }
     pub fn root(&self) -> Option<(u32, u16)> {
         self.root
     }
@@ -523,4 +527,40 @@ fn subsection(first: u64, count: u64, budget: &mut usize) -> Result<std::ops::Ra
     let end = first.checked_add(count).ok_or(Error::Bounds)?;
     *budget = budget.checked_sub(count.try_into()?).ok_or(Error::Limit)?;
     Ok(first.try_into()?..end.try_into()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::MemorySource;
+
+    fn empty_bootstrap(source: &dyn ByteSource, revisions: Vec<Logical>) -> Bootstrap<'_> {
+        Bootstrap {
+            options: Options::default(),
+            source,
+            limits: Limits::default(),
+            header: Physical(0),
+            version: (1, 7),
+            declared_startxref: Logical(0),
+            recovery: None,
+            revisions,
+            sources: Vec::new(),
+            latest_size: 0,
+            root: None,
+            info: None,
+            security: Security::Plain,
+            entries: BTreeMap::new(),
+            objstm_cache: RefCell::new(None),
+        }
+    }
+
+    #[test]
+    fn latest_revision_handles_empty_and_non_empty() {
+        let source = MemorySource::new(Vec::new());
+        let empty = empty_bootstrap(&source, Vec::new());
+        assert_eq!(empty.latest_revision(), None);
+
+        let populated = empty_bootstrap(&source, vec![Logical(512), Logical(128)]);
+        assert_eq!(populated.latest_revision(), Some(Logical(512)));
+    }
 }

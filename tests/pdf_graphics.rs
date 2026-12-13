@@ -479,3 +479,133 @@ fn utf8_real_marked_text_image_then_two_forms_with_clipped_paths() {
     assert_eq!(pixel(&image, 300, 400), BLUE);
     assert_eq!(pixel(&image, 560, 400), WHITE);
 }
+
+#[test]
+fn viewport_bounded_enforces_edge_and_u64_pixel_limits() {
+    let (page, _) = program("0 0 10 10 re f", "").unwrap();
+    let (_, size) =
+        Viewport::bounded(&page, 1., 1., Viewport::MAX_EDGE, Viewport::MAX_PIXELS).unwrap();
+    assert_eq!(size, [48, 32]);
+
+    // Edge cap rejection.
+    assert!(matches!(
+        Viewport::bounded(&page, 1., 1., 47, Viewport::MAX_PIXELS),
+        Err(Error::Limit)
+    ));
+
+    // Pixel budget rejection.
+    assert!(matches!(
+        Viewport::bounded(&page, 1., 1., Viewport::MAX_EDGE, 48 * 32 - 1),
+        Err(Error::Limit)
+    ));
+
+    // Large dimensions that would overflow u32 multiplication must be rejected cleanly in u64.
+    let err = Viewport::bounded(&page, 1500., 1., u32::MAX, Viewport::MAX_PIXELS).unwrap_err();
+    assert_eq!(err, Error::Limit);
+
+    // Non-positive scale is rejected.
+    assert!(matches!(
+        Viewport::bounded(&page, 0., 1., Viewport::MAX_EDGE, Viewport::MAX_PIXELS),
+        Err(Error::Invalid)
+    ));
+}
+
+#[test]
+fn viewport_fit_validates_inputs_rotates_and_clamps_dpr() {
+    let (page, _) = program("0 0 10 10 re f", "").unwrap();
+
+    // Reject non-quarter-turn rotation and non-positive / non-finite layout inputs.
+    assert!(matches!(
+        Viewport::fit(&page, [480., 320.], 1., 45, 1.),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        Viewport::fit(&page, [480., 320.], 1., 360, 1.),
+        Err(Error::Invalid)
+    ));
+    for (bounds, zoom, dpr) in [
+        ([0., 320.], 1., 1.),
+        ([480., -1.], 1., 1.),
+        ([f64::NAN, 320.], 1., 1.),
+        ([480., 320.], 0., 1.),
+        ([480., 320.], 1., f64::INFINITY),
+    ] {
+        assert!(matches!(
+            Viewport::fit(&page, bounds, zoom, 0, dpr),
+            Err(Error::Invalid)
+        ));
+    }
+
+    // Quarter-turn rotation swaps natural dimensions (48x32 -> 32x48).
+    let rotated = Viewport::fit(&page, [320., 480.], 1., 90, 1.).unwrap();
+    assert_eq!(rotated.size, [320, 480]);
+    assert!((rotated.scale - 10.).abs() < 1e-9);
+    assert!((rotated.dpr - 1.).abs() < 1e-9);
+
+    // High zoom + HiDPI clamps DPR to stay within TARGET_PIXELS and MAX_EDGE.
+    let clamped = Viewport::fit(&page, [4800., 3200.], 2., 0, 3.).unwrap();
+    assert!(clamped.dpr < 3.);
+    assert!(clamped.size[0].max(clamped.size[1]) <= Viewport::MAX_EDGE);
+    assert!(u64::from(clamped.size[0]) * u64::from(clamped.size[1]) <= Viewport::MAX_PIXELS);
+}
+
+#[test]
+fn prepared_page_banded_rgba8_helpers_match_single_surface_and_report_band_counts() {
+    let source = document(&[
+        CATALOG,
+        PAGES,
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+        &stream("", "1 0 0 rg 4 4 20 12 re f 0 0 1 rg 24 16 12 12 re f"),
+    ]);
+    let cancel = Cancellation::default();
+    let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+    let page = pdf.page_tree(&cancel).unwrap().page(0, &cancel).unwrap();
+    let list = pdf.display_list(&page, &cancel).unwrap();
+    let prepared = pdf.prepare_page(&page, list, &cancel).unwrap();
+    let (viewport, size) =
+        Viewport::bounded(&page, 1., 1., Viewport::MAX_EDGE, Viewport::MAX_PIXELS).unwrap();
+    assert_eq!(size, [48, 32]);
+
+    // Zero dimensions or zero band height return Empty.
+    assert_eq!(
+        prepared.render_rgba8(&viewport, [0, 32], 10, &cancel),
+        Err(raster::Error::Empty)
+    );
+    assert_eq!(
+        prepared.render_rgba8(&viewport, [48, 0], 10, &cancel),
+        Err(raster::Error::Empty)
+    );
+    assert_eq!(
+        prepared.render_rgba8(&viewport, [48, 32], 0, &cancel),
+        Err(raster::Error::Empty)
+    );
+
+    // 32 rows with 10-row bands produces 4 bands: 10, 10, 10, 2.
+    let mut band_origins = Vec::new();
+    let mut band_heights = Vec::new();
+    let mut streamed = Vec::new();
+    let band_count = prepared
+        .render_rgba8_bands(&viewport, size, 10, &cancel, |surface| {
+            band_origins.push(surface.origin());
+            band_heights.push(surface.layout().height);
+            streamed.extend_from_slice(surface.bytes());
+        })
+        .unwrap();
+    assert_eq!(band_count, 4);
+    assert_eq!(band_origins, [[0, 0], [0, 10], [0, 20], [0, 30]]);
+    assert_eq!(band_heights, [10, 10, 10, 2]);
+
+    let (flat, flat_bands) = prepared.render_rgba8(&viewport, size, 10, &cancel).unwrap();
+    assert_eq!(flat_bands, 4);
+    assert_eq!(flat, streamed);
+    assert_eq!(flat.len(), 48 * 32 * 4);
+
+    // Verify white background and painted rectangles.
+    let at = |x: usize, y: usize| -> [u8; 4] {
+        let i = (y * 48 + x) * 4;
+        flat[i..i + 4].try_into().unwrap()
+    };
+    assert_eq!(at(0, 0), WHITE);
+    assert_eq!(at(10, 22), RED);
+    assert_eq!(at(28, 10), BLUE);
+}

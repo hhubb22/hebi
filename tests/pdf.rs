@@ -219,6 +219,24 @@ fn bounded_stream_decode_and_uncompressed_default_type() {
     );
 }
 
+#[test]
+fn latest_revision_matches_first_revision() {
+    let mut data = b"%PDF-1.7\n".to_vec();
+    let first_xref = data.len();
+    data.extend(b"xref\n0 1\n0000000000 65535 f \ntrailer\n<</Size 1>>\n");
+    let second_xref = data.len();
+    data.extend(
+        format!("xref\n0 1\n0000000000 65535 f \ntrailer\n<</Size 1/Prev {first_xref}>>\n").bytes(),
+    );
+    let source = finish(data, second_xref);
+    let pdf = Bootstrap::open(&source, &Cancellation::default(), Limits::default()).unwrap();
+    assert_eq!(
+        pdf.revisions(),
+        [Logical(second_xref as u64), Logical(first_xref as u64)]
+    );
+    assert_eq!(pdf.latest_revision(), Some(Logical(second_xref as u64)));
+}
+
 struct CountingSource {
     inner: MemorySource,
     reads: AtomicUsize,
