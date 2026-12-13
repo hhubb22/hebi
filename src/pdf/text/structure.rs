@@ -78,7 +78,7 @@ impl Reader<'_, '_> {
         let (id, dict) = if depth == 0 && raw.starts_with(b"<<") {
             (None, Cursor(raw).dict()?)
         } else {
-            let id = reference(&mut Cursor(raw))?;
+            let id = Cursor(raw).reference()?;
             bytes = self.visit(id)?;
             (Some(id), Cursor(&bytes).dict()?)
         };
@@ -116,7 +116,7 @@ impl Reader<'_, '_> {
                     refs.push(if item == b"null" {
                         None
                     } else {
-                        Some(reference(&mut Cursor(item))?)
+                        Some(Cursor(item).reference()?)
                     });
                 }
             } else if !values.starts_with(b"<<") {
@@ -165,7 +165,7 @@ impl Reader<'_, '_> {
                 let child = Cursor(value).dict()?;
                 match child.get(b"/Type") {
                     Some(b"/StructElem") | None => {
-                        let id = reference(&mut Cursor(source))?;
+                        let id = Cursor(source).reference()?;
                         if !self.visited.insert(id) {
                             return Err(Error::Cycle);
                         }

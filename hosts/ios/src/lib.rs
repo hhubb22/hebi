@@ -184,8 +184,8 @@ mod tests {
     use std::{
         panic::{AssertUnwindSafe, catch_unwind},
         sync::Barrier,
+        sync::mpsc,
         thread,
-        time::Instant,
     };
 
     #[test]
@@ -287,43 +287,28 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_anchor_and_close_do_not_wait_for_large_surface_raster() {
+    fn close_before_large_frame_commit_discards_completed_raster() {
         let view = ReaderView::new();
-        let started = Arc::new(Barrier::new(2));
-
+        let (ready, rasterized) = mpsc::sync_channel(0);
+        let (resume, commit) = mpsc::sync_channel(0);
         let render_view = Arc::clone(&view);
-        let render_started = Arc::clone(&started);
         let worker = thread::spawn(move || {
-            let render_start = Instant::now();
-            let frame = render_view.frame_with(|| {
-                render_started.wait();
-                render_surface(1440, 1920)
-            });
-            (frame, render_start.elapsed())
+            render_view.frame_with(|| {
+                let surface = render_surface(1440, 1920).expect("large raster");
+                // Hold the completed raster until the host has closed the view.
+                ready.send(()).unwrap();
+                commit.recv().unwrap();
+                Some(surface)
+            })
         });
 
-        started.wait();
-        let anchor_start = Instant::now();
-        let anchor = view.anchor();
-        let anchor_wait = anchor_start.elapsed();
-        assert!(anchor.is_some());
-
-        let close_start = Instant::now();
+        rasterized.recv().unwrap();
+        assert!(view.0.try_lock().unwrap().rendering);
+        assert!(view.anchor().is_some());
         view.close();
-        let close_wait = close_start.elapsed();
-
-        let (frame, raster_elapsed) = worker.join().unwrap();
-        assert!(frame.is_none());
-        assert!(
-            anchor_wait < raster_elapsed,
-            "anchor waited {anchor_wait:?} vs raster {raster_elapsed:?}"
-        );
-        assert!(
-            close_wait < raster_elapsed,
-            "close waited {close_wait:?} vs raster {raster_elapsed:?}"
-        );
-        eprintln!(
-            "1440x1920 raster={raster_elapsed:?} anchor_wait={anchor_wait:?} close_wait={close_wait:?}"
-        );
+        resume.send(()).unwrap();
+        assert!(worker.join().unwrap().is_none());
+        assert!(view.anchor().is_none());
+        assert!(!view.release_frame(1));
     }
 }

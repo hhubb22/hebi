@@ -24,6 +24,8 @@ const chapter = {
 const start = chapter.text.indexOf("target");
 const anchor = { path: chapter.path, start, end: start + 6, occurrence: 2, resource: "chapter" };
 
+const DEFAULT_FRAME_TITLE = "Publication reader";
+
 class Reader {
   frame = document.createElement("iframe");
   channel = new MessageChannel();
@@ -32,6 +34,7 @@ class Reader {
   async mount() {
     const { frame, channel } = this;
     frame.sandbox = "allow-scripts";
+    frame.title = DEFAULT_FRAME_TITLE;
     frame.width = 760;
     frame.height = 240;
     frame.srcdoc = await (await fetch("/reader.html")).text();
@@ -52,11 +55,18 @@ class Reader {
       Object.keys(scope).every(key => candidate?.[key] === scope[key]);
   }
 
-  async open(candidate, resource) {
+  frameTitle(title) {
+    const trimmed = typeof title === "string" ? title.trim() : "";
+    return trimmed ? `${DEFAULT_FRAME_TITLE}: ${trimmed}` : DEFAULT_FRAME_TITLE;
+  }
+
+  async open(candidate, resource, content = chapter) {
     const req = await this.request({ type: "open", scope: candidate, resource });
     if (req.type !== "read" || !this.accepts(this.channel.port1, req.scope) ||
         req.id !== scope.resource) return null;
-    return this.request({ type: "content", ...chapter });
+    const mounted = await this.request({ type: "content", path: content.path, text: content.text });
+    this.frame.title = this.frameTitle(content?.title);
+    return mounted;
   }
 
   measure(width, source = anchor) {
@@ -78,11 +88,27 @@ class Reader {
 async function verifyBridge() {
   const view = new Reader();
   await view.mount();
+  check(view.frame.title === DEFAULT_FRAME_TITLE, "missing default frame title");
   const port = view.channel.port1;
-  check(!await view.open(scope, "../other"), "foreign resource accepted");
-  check(!await view.open({ ...scope, grant: 2 }, scope.resource), "old grant accepted");
+  check(!await view.open(scope, "../other", { ...chapter, title: "Ignored" }),
+    "foreign resource accepted");
+  check(view.frame.title === DEFAULT_FRAME_TITLE, "foreign resource changed frame title");
+  check(!await view.open({ ...scope, grant: 2 }, scope.resource, { ...chapter, title: "Ignored" }),
+    "old grant accepted");
+  check(view.frame.title === DEFAULT_FRAME_TITLE, "old grant changed frame title");
+  const titled = await view.open(scope, scope.resource, { ...chapter, title: "  Chapter 1  " });
+  check(titled?.isolated && titled.origin === "null", "sandbox isolation failed");
+  check(view.frame.title === `${DEFAULT_FRAME_TITLE}: Chapter 1`, "chapter frame title not updated");
+  check(!await view.open({ ...scope, grant: 2 }, scope.resource, { ...chapter, title: "Stale" }),
+    "old grant accepted");
+  check(view.frame.title === `${DEFAULT_FRAME_TITLE}: Chapter 1`,
+    "rejected open overwrote frame title");
+  const blank = await view.open(scope, scope.resource, { ...chapter, title: "   " });
+  check(blank?.isolated && blank.origin === "null", "sandbox isolation failed");
+  check(view.frame.title === DEFAULT_FRAME_TITLE, "blank title did not fall back");
   const mounted = await view.open(scope, scope.resource);
   check(mounted?.isolated && mounted.origin === "null", "sandbox isolation failed");
+  check(view.frame.title === DEFAULT_FRAME_TITLE, "missing title did not fall back");
   check((await view.measure(760, { ...anchor, occurrence: 1 })).type === "invalid",
     "wrong spine occurrence");
   const wide = await view.measure(760);
@@ -97,6 +123,7 @@ async function verifyBridge() {
   view.close();
   const next = new Reader();
   await next.mount();
+  check(next.frame.title === DEFAULT_FRAME_TITLE, "replacement frame missing default title");
   next.layout = narrow.layout;
   check(!next.current(port, narrow), "old frame accepted after replacement");
   next.close();
