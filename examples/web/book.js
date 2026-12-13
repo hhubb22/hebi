@@ -121,7 +121,7 @@ function open(file) {
       if (meta.toc) {
         const slot = document.createElement("article");
         slot.style.order = meta.rtl ? -i : i;
-        const label = document.createElement("span");
+        const label = document.createElement("h2");
         label.textContent = first.get(i).textContent;
         slot.append(label);
         track.append(slot);
@@ -174,6 +174,9 @@ function render(index, focus, link) {
   $("prev").disabled = index === 0;
   $("next").disabled = index + 1 === book.meta.pages;
   $("size").value = epub ? `${book.font} px` : `${Math.round(book.zoom * 100)}%`;
+  $("size").setAttribute("aria-label", epub ? "当前字号" : "缩放比例");
+  $("less").setAttribute("aria-label", epub ? "减小字号" : "缩小页面");
+  $("more").setAttribute("aria-label", epub ? "增大字号" : "放大页面");
   $("less").disabled = epub ? book.font <= 15 : book.zoom <= .5;
   $("more").disabled = epub ? book.font >= 39 : book.zoom >= 2;
   notice("正在排版…");
@@ -290,7 +293,11 @@ function pageDetails(book) {
   if (details.outline.length) {
     const list = document.createElement("section");
     list.id = "outline";
-    list.textContent = "本页目录";
+    list.setAttribute("aria-labelledby", "outline-heading");
+    const heading = document.createElement("h2");
+    heading.id = "outline-heading";
+    heading.textContent = "本页目录";
+    list.append(heading);
     for (const entry of details.outline) {
       const link = document.createElement("button");
       link.textContent = entry.text;
@@ -332,11 +339,13 @@ function pageDetails(book) {
       const card = document.createElement("aside");
       card.id = "detail";
       card.setAttribute("role", "status");
+      card.setAttribute("aria-labelledby", "detail-title");
       const close = document.createElement("button");
       close.setAttribute("aria-label", "关闭详情");
       close.textContent = "×";
       close.onclick = () => { card.remove(); button.focus(); };
-      const title = document.createElement("strong");
+      const title = document.createElement("h2");
+      title.id = "detail-title";
       title.textContent = label;
       card.append(close, title);
       for (const value of [entry.text, entry.alt]) {
