@@ -174,6 +174,16 @@ impl Build<'_> {
         write!(out, "<{tag}").unwrap();
         if tag == "html" {
             attribute(out, "xmlns", HTML);
+            if node.attribute("lang").is_none() {
+                let lang = node
+                    .attribute(("http://www.w3.org/XML/1998/namespace", "lang"))
+                    .map(str::trim)
+                    .filter(|s| crate::html::is_valid_bcp47(s))
+                    .or_else(|| self.publication.metadata().language.as_deref());
+                if let Some(lang) = lang {
+                    attribute(out, "lang", lang);
+                }
+            }
         }
         let svg = node.tag_name().namespace() == Some(svg::SVG);
         if svg {

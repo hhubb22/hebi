@@ -23,6 +23,7 @@ pub enum Version {
 
 const OCF: &str = "urn:oasis:names:tc:opendocument:xmlns:container";
 const OPF: &str = "http://www.idpf.org/2007/opf";
+const DC: &str = "http://purl.org/dc/elements/1.1/";
 pub(super) const HTML: &str = "http://www.w3.org/1999/xhtml";
 const OPS: &str = "http://www.idpf.org/2007/ops";
 const XML_LIMIT: u64 = 4 << 20;
@@ -88,8 +89,15 @@ pub struct TocLink {
     pub fragment: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Metadata {
+    pub title: Option<String>,
+    pub language: Option<String>,
+}
+
 pub(super) struct Package {
     version: Version,
+    metadata: Metadata,
     manifest: BTreeMap<String, Resource>,
     spine: Vec<Occurrence>,
     progression: Progression,
@@ -155,6 +163,9 @@ impl<'book, 'source> Publication<'book, 'source> {
 
     pub fn rootfile(&self) -> &str {
         &self.rootfile
+    }
+    pub fn metadata(&self) -> &Metadata {
+        &self.package.metadata
     }
     pub fn manifest(&self) -> &BTreeMap<String, Resource> {
         &self.package.manifest
@@ -305,24 +316,47 @@ impl Package {
         };
         let mut default_layout = Layout::Reflowable;
         let mut default_spread = Spread::Auto;
-        for meta in root
+        let mut metadata = Metadata::default();
+        // Repeated expansion of a long base or large metadata must not exceed XML_LIMIT.
+        let mut remaining = XML_LIMIT as usize;
+        for entry in root
             .children()
             .filter(|n| n.has_tag_name((OPF, "metadata")))
             .flat_map(|n| n.children())
-            .filter(|n| n.has_tag_name((OPF, "meta")) && !n.has_attribute("refines"))
         {
-            let value = meta.text().unwrap_or_default().trim();
-            match meta.attribute("property") {
-                Some("rendition:layout") => default_layout = layout(value)?,
-                Some("rendition:spread") => default_spread = spread(value)?,
-                _ => (),
+            if entry.has_tag_name((OPF, "meta")) && !entry.has_attribute("refines") {
+                let value = entry.text().unwrap_or_default().trim();
+                match entry.attribute("property") {
+                    Some("rendition:layout") => default_layout = layout(value)?,
+                    Some("rendition:spread") => default_spread = spread(value)?,
+                    _ => (),
+                }
+            } else if entry.has_tag_name((DC, "title")) {
+                let text = element_text(entry);
+                let value = text.trim();
+                remaining = remaining
+                    .checked_sub(value.len())
+                    .ok_or(Error::LimitExceeded)?;
+                if !value.is_empty() && metadata.title.is_none() {
+                    metadata.title = Some(value.to_owned());
+                }
+            } else if entry.has_tag_name((DC, "language")) {
+                let text = element_text(entry);
+                let value = text.trim();
+                remaining = remaining
+                    .checked_sub(value.len())
+                    .ok_or(Error::LimitExceeded)?;
+                if !crate::html::is_valid_bcp47(value) {
+                    return Err(Invalid);
+                }
+                if metadata.language.is_none() {
+                    metadata.language = Some(value.to_owned());
+                }
             }
         }
         let mut manifest = BTreeMap::new();
         let mut nav = None;
         let mut paths = std::collections::BTreeSet::new();
-        // Repeated expansion of a long base must not amplify the metadata cap.
-        let mut remaining = XML_LIMIT as usize;
         for item in child(root, OPF, "manifest")?
             .children()
             .filter(|n| n.has_tag_name((OPF, "item")))
@@ -433,6 +467,7 @@ impl Package {
         }
         Ok(Self {
             version,
+            metadata,
             manifest,
             spine,
             progression,
@@ -492,6 +527,13 @@ impl Package {
         }
         Ok(())
     }
+}
+
+fn element_text(node: Node<'_, '_>) -> String {
+    node.descendants()
+        .filter(Node::is_text)
+        .filter_map(|n| n.text())
+        .collect()
 }
 
 fn layout(value: &str) -> Result<Layout> {
@@ -706,5 +748,71 @@ mod tests {
             assert!(resolve("a/p.opf", path).is_err(), "{path}");
         }
         assert_eq!(resolve("a/p.opf", "./%252f.xhtml").unwrap(), "a/%2f.xhtml");
+    }
+
+    #[test]
+    fn parses_primary_dc_metadata_and_handles_missing_metadata() {
+        let minimal = Package::parse(
+            "EPUB/opf/book.opf",
+            PACKAGE.as_bytes(),
+            None,
+            Options::default(),
+        )
+        .unwrap();
+        assert_eq!(minimal.metadata, Metadata::default());
+
+        let with_meta = r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>   </dc:title>
+            <dc:title>  The Moon &amp; Stars  </dc:title>
+            <dc:title>Secondary Title</dc:title>
+            <dc:language>  zh-Hans-CN  </dc:language>
+            <dc:language>en-US</dc:language>
+          </metadata>
+          <manifest>
+            <item id="x" href="../text/a%20b.xhtml" media-type="application/xhtml+xml"/>
+            <item id="n" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>
+          </manifest>
+          <spine><itemref idref="x"/></spine>
+        </package>"#;
+        let pkg = Package::parse(
+            "EPUB/opf/book.opf",
+            with_meta.as_bytes(),
+            None,
+            Options::default(),
+        )
+        .unwrap();
+        assert_eq!(pkg.metadata.title.as_deref(), Some("The Moon & Stars"));
+        assert_eq!(pkg.metadata.language.as_deref(), Some("zh-Hans-CN"));
+    }
+
+    #[test]
+    fn rejects_invalid_or_empty_dc_language() {
+        for bad in ["", "   ", "en_US", "not a tag", "123", "en--US"] {
+            let xml_text = format!(
+                r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:language>{bad}</dc:language>
+                  </metadata>
+                  <manifest>
+                    <item id="x" href="a.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="n" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>
+                  </manifest>
+                  <spine><itemref idref="x"/></spine>
+                </package>"#
+            );
+            assert!(
+                matches!(
+                    Package::parse(
+                        "EPUB/book.opf",
+                        xml_text.as_bytes(),
+                        None,
+                        Options::default(),
+                    ),
+                    Err(Error::InvalidPublication)
+                ),
+                "expected InvalidPublication for dc:language={bad:?}"
+            );
+        }
     }
 }

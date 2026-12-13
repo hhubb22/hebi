@@ -61,6 +61,8 @@ static partial class Probe {
         public int index { get; set; }
         public bool restored { get; set; }
         public Dictionary<string,string> revision { get; set; }
+        public string lang { get; set; }
+        public string title { get; set; }
     }
 
     sealed class Frame {

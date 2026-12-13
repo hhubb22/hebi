@@ -20,6 +20,8 @@ const scope = { instance: 1, snapshot: 12, grant: 3, occurrence: 2, resource: "c
 const chapter = {
   path: "/body/p[1]/text()[1]",
   text: "Opening 🐍 a document with some words before the target anchor.",
+  lang: "en-US",
+  title: "Hebi Web Reader — Chapter",
 };
 const start = chapter.text.indexOf("target");
 const anchor = { path: chapter.path, start, end: start + 6, occurrence: 2, resource: "chapter" };
@@ -64,7 +66,13 @@ class Reader {
     const req = await this.request({ type: "open", scope: candidate, resource });
     if (req.type !== "read" || !this.accepts(this.channel.port1, req.scope) ||
         req.id !== scope.resource) return null;
-    const mounted = await this.request({ type: "content", path: content.path, text: content.text });
+    const mounted = await this.request({
+      type: "content",
+      path: content.path,
+      text: content.text,
+      lang: content.lang,
+      title: content.title,
+    });
     this.frame.title = this.frameTitle(content?.title);
     return mounted;
   }
@@ -106,9 +114,18 @@ async function verifyBridge() {
   const blank = await view.open(scope, scope.resource, { ...chapter, title: "   " });
   check(blank?.isolated && blank.origin === "null", "sandbox isolation failed");
   check(view.frame.title === DEFAULT_FRAME_TITLE, "blank title did not fall back");
+  const untitled = await view.open(scope, scope.resource, {
+    path: chapter.path,
+    text: chapter.text,
+  });
+  check(untitled?.isolated && untitled.origin === "null", "sandbox isolation failed");
+  check(view.frame.title === DEFAULT_FRAME_TITLE, "missing title did not fall back");
   const mounted = await view.open(scope, scope.resource);
   check(mounted?.isolated && mounted.origin === "null", "sandbox isolation failed");
-  check(view.frame.title === DEFAULT_FRAME_TITLE, "missing title did not fall back");
+  check(mounted.lang === chapter.lang && mounted.title === chapter.title,
+    "document metadata not applied");
+  check(view.frame.title === `${DEFAULT_FRAME_TITLE}: ${chapter.title}`,
+    "chapter frame title not updated");
   check((await view.measure(760, { ...anchor, occurrence: 1 })).type === "invalid",
     "wrong spine occurrence");
   const wide = await view.measure(760);

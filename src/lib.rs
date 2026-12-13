@@ -5,6 +5,7 @@ pub mod compat;
 pub mod eink;
 pub mod epub;
 mod font;
+pub mod html;
 pub mod locator;
 pub mod navigation;
 pub mod pdf;
