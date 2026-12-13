@@ -639,3 +639,86 @@ mod incremental_reads {
         );
     }
 }
+
+#[test]
+fn a_bad_later_kid_does_not_invalidate_the_cached_prefix() {
+    let source = CountingSource::new(document(&[
+        CATALOG,
+        "<</Type/Pages/Count 2/Kids 4 0 R/MediaBox[0 0 20 10]/Resources<<>>>>",
+        CHILD,
+        "[3 0 R % stop here\n null]",
+    ]));
+    let cancel = Cancellation::default();
+    let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+    let tree = pdf.page_tree(&cancel).unwrap();
+    assert_eq!(tree.page(0, &cancel).unwrap().reference, (3, 0));
+    source.reset();
+    for _ in 0..2 {
+        assert_eq!(tree.page(1, &cancel), Err(Error::Invalid));
+        assert_eq!(tree.page(0, &cancel).unwrap().reference, (3, 0));
+    }
+    assert_eq!(source.reads(), 0);
+}
+
+#[test]
+fn tiny_cache_does_not_change_page_selection_or_cycle_checks() {
+    let source = CountingSource::new(document(&[
+        CATALOG,
+        "<</Type/Pages/Count 3/Kids [3 0 R 4 0 R 3 0 R]/MediaBox[0 0 20 10]/Resources<<>>>>",
+        CHILD,
+        "<</Type/Pages/Parent 2 0 R/Count 1/Kids [5 0 R]/Rotate 90>>",
+        "<</Type/Page/Parent 4 0 R>>",
+    ]));
+    let cancel = Cancellation::default();
+    for decoded_bytes in [0, 128, 512, 1024, 2048, 4096] {
+        let pdf = Bootstrap::open(
+            &source,
+            &cancel,
+            Limits {
+                decoded_bytes,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        let tree = pdf.page_tree(&cancel).unwrap();
+        assert_eq!(tree.page(1, &cancel).unwrap().rotation, 90);
+        assert_eq!(tree.page(2, &cancel), Err(Error::Cycle));
+        assert_eq!(tree.page(0, &cancel).unwrap().rotation, 0);
+        source.reset();
+        assert_eq!(tree.page(1, &cancel).unwrap().reference, (5, 0));
+        if decoded_bytes == 0 {
+            assert!(source.reads() > 0);
+        }
+    }
+}
+
+#[test]
+fn oversized_inherited_resources_are_resolved_again_without_evicting_the_index() {
+    let resources = format!("<</Padding ({})>>", "x".repeat(8192));
+    let source = CountingSource::new(document(&[
+        CATALOG,
+        "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 20 10]/Resources 4 0 R>>",
+        CHILD,
+        &resources,
+    ]));
+    let cancel = Cancellation::default();
+    let pdf = Bootstrap::open(
+        &source,
+        &cancel,
+        Limits {
+            decoded_bytes: 4096,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let tree = pdf.page_tree(&cancel).unwrap();
+    tree.page(0, &cancel).unwrap();
+    source.reset();
+    let again = tree.page(0, &cancel).unwrap();
+    let reads = source.reads();
+    source.reset();
+    let direct = pdf.object((4, 0), &cancel).unwrap();
+    assert_eq!(again.resources, direct);
+    // Only /Resources is larger than the cache allowance.
+    assert_eq!(reads, source.reads());
+}
