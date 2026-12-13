@@ -38,10 +38,7 @@
 
 | 包 | 版本 | 用途 | 声明的许可证 |
 |---|---|---|---|
-| flate2 | 1.1.11 | 分块 zlib 解压与流结束检查 | MIT OR Apache-2.0 |
-| crc32fast | 1.5.6 | flate2 引入的 CRC 校验库 | MIT OR Apache-2.0 |
-| cfg-if | 1.0.5 | crc32fast 的条件编译 | MIT OR Apache-2.0 |
-| miniz_oxide | 0.9.1 | flate2 的 Rust 解压后端 | MIT OR Zlib OR Apache-2.0 |
+| miniz_oxide | 0.9.1 | 纯 Rust 分块 zlib 解压与流结束检查 | MIT OR Zlib OR Apache-2.0 |
 | adler2 | 2.0.1 | Adler-32 校验 | 0BSD OR MIT OR Apache-2.0 |
 | simd-adler32 | 0.3.10 | Adler-32 校验 | MIT |
 
@@ -49,7 +46,7 @@
 
 ```sh
 cargo metadata --format-version 1 --locked
-cargo tree --locked --target wasm32-unknown-unknown -p flate2
+cargo tree --locked --target wasm32-unknown-unknown -p miniz_oxide
 cargo test --locked --test raster --test raster_paths
 cargo build --locked --lib --target wasm32-unknown-unknown
 ```
