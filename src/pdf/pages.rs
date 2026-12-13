@@ -52,25 +52,41 @@ pub(super) enum Object {
     },
 }
 
-pub(super) fn direct(bytes: &[u8], id: ObjectRef, offset: Physical, eof: bool) -> Result<Object> {
+fn direct_partial(
+    bytes: &[u8],
+    id: ObjectRef,
+    offset: Physical,
+    eof: bool,
+) -> std::result::Result<Object, syntax::ParseError> {
     let mut input = Cursor(bytes);
-    if input.number()? != u64::from(id.0) || input.number()? != u64::from(id.1) {
-        return Err(Error::Invalid);
+    if input.number_partial(eof)? != u64::from(id.0)
+        || input.number_partial(eof)? != u64::from(id.1)
+    {
+        return Err(syntax::ParseError::Error(Error::Invalid));
     }
-    input.expect(b"obj")?;
-    let value = input.value(0)?;
-    match input.token()? {
+    input.expect_partial(b"obj", eof)?;
+    let value = input.value_partial(0, eof)?;
+    match input.token_partial(eof)? {
         b"stream" if value.starts_with(b"<<") => {
-            input.stream_eol()?;
+            input.stream_eol_partial(eof)?;
             let prefix = (bytes.len() - input.0.len()) as u64;
             Ok(Object::Stream {
                 dictionary: value.to_vec(),
-                start: Physical(offset.0.checked_add(prefix).ok_or(Error::Bounds)?),
+                start: Physical(
+                    offset
+                        .0
+                        .checked_add(prefix)
+                        .ok_or(syntax::ParseError::Error(Error::Bounds))?,
+                ),
             })
         }
-        b"endobj" if eof || !input.0.is_empty() => Ok(Object::Value(value.to_vec())),
-        _ => Err(Error::Invalid),
+        b"endobj" => Ok(Object::Value(value.to_vec())),
+        _ => Err(syntax::ParseError::Error(Error::Invalid)),
     }
+}
+
+pub(super) fn direct(bytes: &[u8], id: ObjectRef, offset: Physical, eof: bool) -> Result<Object> {
+    direct_partial(bytes, id, offset, eof).map_err(syntax::ParseError::into_error)
 }
 
 impl<'src> Bootstrap<'src> {
@@ -108,22 +124,38 @@ impl<'src> Bootstrap<'src> {
             Some(Entry::Direct { offset, generation }) if generation == id.1 => {
                 let available = self.source.size() - offset.0;
                 let limit = available.min(self.limits.section_bytes as u64);
-                let mut size = limit.min(4096);
+                let mut target = limit.min(4096);
+                let mut buf = Vec::new();
                 loop {
-                    let bytes = self.source.read(offset.0..offset.0 + size, cancel)?;
-                    cancel.check()?;
-                    match direct(&bytes, id, offset, size == available) {
-                        Err(Error::Invalid) if size < limit => {
-                            size = limit.min(size.saturating_mul(2))
+                    let read_start = offset.0 + buf.len() as u64;
+                    let expected = (target - buf.len() as u64) as usize;
+                    if expected > 0 {
+                        let chunk = self.source.read(read_start..offset.0 + target, cancel)?;
+                        cancel.check()?;
+                        if chunk.len() != expected {
+                            return Err(Error::Read(ReadError::ShortRead));
                         }
-                        Err(Error::Invalid) if size < available => return Err(Error::Limit),
+                        if buf.is_empty() {
+                            buf = chunk;
+                        } else {
+                            buf.extend_from_slice(&chunk);
+                        }
+                    }
+                    match direct_partial(&buf, id, offset, target == available) {
+                        Err(syntax::ParseError::Incomplete) if target < limit => {
+                            target = limit.min(target.saturating_mul(2));
+                        }
+                        Err(syntax::ParseError::Incomplete) if target < available => {
+                            return Err(Error::Limit);
+                        }
+                        Err(syntax::ParseError::Incomplete) => return Err(Error::Invalid),
+                        Err(syntax::ParseError::Error(error)) => return Err(error),
                         Ok(mut object) => {
                             if let Some(key) = key {
                                 key.strings(&mut object, self.limits.section_bytes, cancel)?;
                             }
                             return Ok(object);
                         }
-                        result => return result,
                     }
                 }
             }
@@ -352,5 +384,21 @@ impl PageTree<'_, '_> {
             user_unit,
             resources,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::MemorySource;
+
+    #[test]
+    fn zero_section_bytes_returns_limit_without_looping() {
+        let cancel = Cancellation::default();
+        let pdf_bytes = b"%PDF-1.7\n1 0 obj\n42\nendobj\nxref\n0 2\n0000000000 65535 f\r\n0000000009 00000 n\r\ntrailer\n<</Size 2/Root 1 0 R>>\nstartxref\n27\n%%EOF\n";
+        let source = MemorySource::new(pdf_bytes.to_vec());
+        let mut pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+        pdf.limits.section_bytes = 0;
+        assert_eq!(pdf.object((1, 0), &cancel), Err(Error::Limit));
     }
 }
