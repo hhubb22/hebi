@@ -48,6 +48,7 @@ function request(command, callback) {
   const id = ++active.serial;
   active.pending.set(id, callback);
   active.worker.postMessage({ id, command });
+  return id;
 }
 
 function open(file) {
@@ -57,7 +58,7 @@ function open(file) {
   $("headline").textContent = "正在打开…";
   $("hint").textContent = file.name;
   const worker = new Worker("/book-worker.js", { type: "module" });
-  const book = active = { worker, serial: 0, pending: new Map(), frame: 0, zoom: 1, font: 23, rotation: 0 };
+  const book = active = { worker, serial: 0, lastSave: 0, pending: new Map(), frame: 0, zoom: 1, font: 23, rotation: 0 };
   book.timer = setTimeout(() => { if (active === book) closeBook(true); }, 15000);
   worker.onerror = () => { if (active === book) closeBook(true); };
   worker.onmessage = ({ data }) => {
@@ -355,9 +356,11 @@ $("mark").onclick = () => {
   const { selection, frame } = active;
   $("mark").disabled = true;
   notice("正在保存…");
-  request({ type: "highlight", selection, frame }, result => {
-    if (frame !== active.frame) return;
-    overlays(result, true);
+  const id = request({ type: "highlight", selection, frame }, result => {
+    // A later save on the same page already includes all earlier commits.
+    if (frame !== active.frame || id < active.lastSave) return;
+    active.lastSave = id;
+    overlays(result, active.selection === selection);
     if (result.conflict) {
       state.state = "conflict";
       notice("保存冲突，已保留先前的高亮", true);

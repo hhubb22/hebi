@@ -488,7 +488,9 @@ pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
                 let locator = book.selection(frame, selection)?;
                 let note_id = format!("{:x}", Sha256::digest(locator.encode().map_err(error)?));
                 if queue.state(&note_id).is_some() {
-                    response = (json!({"existing":true}), vec![]);
+                    let mut body = book.overlays(&queue);
+                    body["existing"] = json!(true);
+                    response = (body, vec![]);
                     continue;
                 }
                 let edit = Edit {
