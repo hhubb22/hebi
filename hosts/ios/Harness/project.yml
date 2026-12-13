@@ -23,7 +23,11 @@ targets:
   HebiHostTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [../Tests/HebiHostTests]
+    sources:
+      - path: ../Tests/HebiHostTests
+      - path: ../target/fixtures
+        type: folder
+        buildPhase: resources
     dependencies:
       - target: HebiHarness
       - package: HebiHost

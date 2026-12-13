@@ -1,23 +1,48 @@
 import UIKit
 import WebKit
 
+extension DispatchQueue {
+    func readBook<T>(_ task: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            async { continuation.resume(with: Result(catching: task)) }
+        }
+    }
+}
+
 // Kept separate from ChapterView because the configuration retains its handler.
 @MainActor
-private final class ChapterScheme: NSObject, WKURLSchemeHandler {
-    let reader = ReaderView()
-    let worker = DispatchQueue(label: "hebi.reader")
+final class ChapterScheme: NSObject, WKURLSchemeHandler {
+    let worker: DispatchQueue
+    private let available: () -> Bool
+    private let fetch: @Sendable (String) -> WebAsset?
     private var pending: [UUID: WKURLSchemeTask] = [:]
+    var pendingCount: Int { pending.count }
     private(set) var closed = false
 
+    init(worker: DispatchQueue, available: @escaping () -> Bool = { true },
+         fetch: @escaping @Sendable (String) -> WebAsset?) {
+        self.worker = worker
+        self.available = available
+        self.fetch = fetch
+    }
+
+    func makeView(frame: CGRect) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.setURLSchemeHandler(self, forURLScheme: "hebi-reader")
+        return WKWebView(frame: frame, configuration: config)
+    }
+
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        guard !closed, let url = task.request.url, task.request.httpMethod == "GET" else {
+        guard !closed, available(), let url = task.request.url, task.request.httpMethod == "GET" else {
             task.didFailWithError(URLError(.unsupportedURL))
             return
         }
         let request = UUID()
         pending[request] = task
-        worker.async { [weak self, reader] in
-            let data = reader.resource(url: url.absoluteString)
+        worker.async { [weak self, fetch] in
+            let data = fetch(url.absoluteString)
             DispatchQueue.main.async { [weak self] in
                 self?.reply(request, url, data)
             }
@@ -30,17 +55,30 @@ private final class ChapterScheme: NSObject, WKURLSchemeHandler {
         }
     }
 
-    private func reply(_ request: UUID, _ url: URL, _ data: Data?) {
+    private func reply(_ request: UUID, _ url: URL, _ asset: WebAsset?) {
         guard let task = pending[request] else { return }
-        guard let data else {
+        guard available(), let asset else {
             pending.removeValue(forKey: request)
             task.didFailWithError(URLError(.noPermissionsToReadFile))
             return
         }
-        task.didReceive(URLResponse(url: url, mimeType: "text/html",
-                                   expectedContentLength: data.count, textEncodingName: "utf-8"))
+        var headers = ["Content-Type": asset.mime, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline' hebi-reader:; img-src hebi-reader:; font-src hebi-reader:"]
+        // WebKit may treat a custom scheme as an opaque origin for font loads.
+        if asset.mime.hasPrefix("font/") || asset.mime.hasPrefix("application/font-") || asset.mime == "application/vnd.ms-opentype" {
+            headers["Access-Control-Allow-Origin"] = "*"
+        }
+        guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers) else {
+            pending.removeValue(forKey: request)?.didFailWithError(URLError(.badServerResponse))
+            return
+        }
+        task.didReceive(response)
         // WebKit may stop a task from inside either didReceive callback.
-        pending[request]?.didReceive(data)
+        guard available() else {
+            pending.removeValue(forKey: request)?.didFailWithError(URLError(.cancelled))
+            return
+        }
+        pending[request]?.didReceive(asset.bytes)
         pending.removeValue(forKey: request)?.didFinish()
     }
 
@@ -48,21 +86,20 @@ private final class ChapterScheme: NSObject, WKURLSchemeHandler {
         guard !closed else { return }
         closed = true
         pending.removeAll()
-        reader.close()
     }
 }
 
 @MainActor
 public final class ChapterView {
-    private let scheme = ChapterScheme()
+    private let reader = ReaderView()
+    private let scheme: ChapterScheme
     public let webView: WKWebView
 
     public init(frame: CGRect) {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.defaultWebpagePreferences.allowsContentJavaScript = false
-        config.setURLSchemeHandler(scheme, forURLScheme: "hebi-reader")
-        webView = WKWebView(frame: frame, configuration: config)
+        scheme = ChapterScheme(worker: DispatchQueue(label: "hebi.reader")) { [reader] url in
+            reader.resource(url: url).map { WebAsset(mime: "text/html", bytes: $0) }
+        }
+        webView = scheme.makeView(frame: frame)
     }
 
     public func load() {
@@ -72,7 +109,8 @@ public final class ChapterView {
 
     // The returned rect is in CSS viewport pixels. Re-query after layout changes.
     public func anchorRect() async throws -> CGRect {
-        guard !scheme.closed, let source = scheme.reader.anchor() else {
+        let anchor = try await scheme.worker.readBook { [reader] in reader.anchor() }
+        guard !scheme.closed, let source = anchor else {
             throw URLError(.cancelled)
         }
         let value = try await webView.callAsyncJavaScript("""
@@ -96,10 +134,11 @@ public final class ChapterView {
     // if its surface will need them beyond this call.
     public func draw(_ present: @escaping (Frame) -> Void) {
         guard !scheme.closed else { return }
-        scheme.worker.async { [weak self, reader = scheme.reader] in
+        let worker = scheme.worker
+        worker.async { [weak self, reader] in
             guard let frame = reader.frame() else { return }
             DispatchQueue.main.async { [weak self] in
-                defer { _ = reader.releaseFrame(lease: frame.lease) }
+                defer { worker.async { _ = reader.releaseFrame(lease: frame.lease) } }
                 guard let self, !self.scheme.closed else { return }
                 present(frame)
             }
@@ -109,6 +148,7 @@ public final class ChapterView {
     public func close() {
         webView.stopLoading()
         scheme.close()
+        scheme.worker.async { [reader] in reader.close() }
         webView.removeFromSuperview()
     }
 }

@@ -1,4 +1,7 @@
-//! Isolated UniFFI adapter for one fixed, public, offline document.
+//! File-backed reading sessions and a small offline ABI control.
+
+mod reading;
+pub use reading::*;
 
 use hebi::raster::{Affine, Format, Layout, Surface};
 use std::sync::{Arc, Mutex};

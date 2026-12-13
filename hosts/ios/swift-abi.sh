@@ -17,4 +17,4 @@ fi
 swiftc -parse-as-library -Xcc "-fmodule-map-file=$bindings/hebi_iosFFI.modulemap" \
     "$bindings/hebi_ios.swift" AbiProbe.swift -L "$lib" -lhebi_ios \
     -Xlinker -rpath -Xlinker "$lib" -o "$lib/swift-probe"
-"$lib/swift-probe"
+"$lib/swift-probe" "$@"

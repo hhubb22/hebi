@@ -17,4 +17,5 @@ required-features = ["bindgen"]
 
 [dependencies]
 hebi = { path = "../.." }
+thiserror = "2"
 uniffi = { version = "=0.31.0", default-features = false }

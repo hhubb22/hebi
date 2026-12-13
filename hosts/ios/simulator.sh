@@ -28,6 +28,26 @@ fi
 if [[ ${1:-all} == build ]]; then exit 0; fi
 results=$(mktemp -d "$PWD/target/ios-results.XXXXXX")
 echo "Test evidence: $results"
+{
+    echo "iOS Simulator: $SIMULATOR_ID, $target"
+    sw_vers
+    xcodebuild -version
+    xcrun --sdk iphonesimulator --show-sdk-version
+    xcrun simctl list devices available
+    swiftc --version
+    rustc -Vv
+    xcodegen --version
+} > "$results/platform.txt"
+# Do not carry over external sample files when switching to offline tests.
+rm -f target/fixtures/{rtl.epub,offset.pdf}
+if [[ -n ${HEBI_RTL_EPUB:-} || -n ${HEBI_OFFSET_PDF:-} ]]; then
+    : "${HEBI_RTL_EPUB:?Specify the local RTL EPUB}" "${HEBI_OFFSET_PDF:?Specify the local offset PDF}"
+    python3 -B fixtures.py target/fixtures --rtl "$HEBI_RTL_EPUB" --offset "$HEBI_OFFSET_PDF"
+elif [[ ${HEBI_FETCH_FIXTURES:-0} == 1 ]]; then
+    python3 -B fixtures.py target/fixtures --fetch
+else
+    python3 -B fixtures.py target/fixtures
+fi | tee "$results/fixtures.txt"
 (cd Harness && xcodegen generate)
 xcodebuild test -project Harness/HebiHarness.xcodeproj -scheme HebiHarness \
     -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \

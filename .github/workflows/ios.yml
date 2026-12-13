@@ -17,6 +17,9 @@ jobs:
         working-directory: hosts/ios
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
       - name: Select an available iPhone
         run: |
           xcodebuild -version
@@ -45,9 +48,11 @@ jobs:
           rustup target add aarch64-apple-ios-sim
       - name: Generate Swift bindings and build Rust archive
         run: bash simulator.sh build
-      - name: Run ChapterTests in Xcode
+      - name: Run hosted tests with pinned W3C and PDF Association samples
+        env:
+          HEBI_FETCH_FIXTURES: '1'
         run: bash simulator.sh test
-      - name: Verify all three acceptance tests passed
+      - name: Verify acceptance tests passed (skipped imports are not passes)
         run: |
           xcrun xcresulttool get test-results tests --path target/ios-results.*/ChapterTests.xcresult > target/tests.json
           python3 - <<'PY'
@@ -59,7 +64,10 @@ jobs:
                   yield from cases(child)
           passed = {case["name"].split("(")[0] for root in json.load(open("target/tests.json"))["testNodes"]
                     for case in cases(root) if case["result"] == "Passed"}
-          required = {"testSchemeAndAnchor", "testCloseWhileWorking", "testExplicitRelease"}
+          required = {"testSchemeAndAnchor", "testCloseWhileWorking", "testExplicitRelease",
+                      "testStaticAssetsAndSelection", "testRTLReading", "testOffsetReading",
+                      "testTwoPageTurn", "testSuspendedExpiry", "testSchemeCancellation",
+                      "testCloseDuringNavigation", "testHandshakeAndLeases"}
           if required - passed:
               raise SystemExit(f"Missing or unsuccessful tests: {required - passed}")
           print(sorted(passed))
