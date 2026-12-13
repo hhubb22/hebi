@@ -41,6 +41,7 @@ static partial class Probe {
         readonly FlowLayoutPanel bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Enabled = false };
         readonly Button less = new Button { Text = "-", Width = 36 };
         readonly Label status = new Label { AutoSize = true, Padding = new Padding(2, 6, 0, 0) };
+        public WebView2 Web { get { return web; } }
         WebView2 web;
         int size = 100, rotation;
         TaskCompletionSource<bool> navigation;

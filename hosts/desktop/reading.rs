@@ -23,6 +23,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
+#[path = "../pdf_details.rs"]
+mod metadata;
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Command {
@@ -42,6 +45,7 @@ pub(super) enum Command {
         y: u32,
     },
     Confirm,
+    Revoke,
     Hit {
         point: [f64; 2],
     },
@@ -332,6 +336,16 @@ impl Book<'_> {
                     tile: Some(tile.layout()),
                 })
             }
+            Command::Revoke => {
+                let session = self.reader.session();
+                let event = Event::Revoked {
+                    instance: session.instance()?,
+                    generation: session.generation(),
+                };
+                self.reader.invalidate(event)?;
+                self.mount = None;
+                reply(json!({"revoked":true}))
+            }
             Command::Confirm => {
                 let id = view.pending()?.id;
                 let progress = self
@@ -387,12 +401,14 @@ fn render_pdf(
         .iter()
         .map(|g| {
             json!({
-                "quad":g.quad.map(|p|viewport.to_tile(p,[0,0])),"letter":g.unicode
+                "quad":g.quad.map(|p|viewport.to_tile(p,[0,0])),"letter":g.unicode,
+                "origin":g.origin,"stream":g.stream.0,"index":g.index,"mcid":g.marked.map(|m|m.mcid)
             })
         })
         .collect();
     let xref = *pdf.revisions().first()?;
     let body = json!({"width":width,"height":height,"rows":ROWS,"glyphs":glyphs,"page":page.reference.0,
+        "matrix":viewport.transform().0,"details":metadata::details(pdf,&page,&prepared,cancel).ok()?,
         "header":pdf.header().0,"startxref":xref.0,"physicalXref":pdf.physical(xref).ok()?.0});
     let position = Anchor::Pdf {
         start: PdfPoint {
