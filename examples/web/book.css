@@ -1,4 +1,4 @@
-:root { color: #243d35; background: #f3f2ed; font: 15px/1.5 system-ui, sans-serif; --edge: #e0e0d8; --paper: #fffefa; --green: #265745; }
+:root { color: #243d35; background: #f3f2ed; font: 15px/1.5 system-ui, sans-serif; --edge: #e0e0d8; --control-edge: #82857a; --paper: #fffefa; --green: #265745; --muted: #5c665e; --chapter-ink: #6f6a5e; }
 * { box-sizing: border-box; }
 body { margin: 0; height: 100dvh; display: grid; grid-template-rows: 64px 1fr; grid-template-columns: minmax(0, 1fr); }
 header, footer, #tools, .stepper, #find, .brand, #turn, button { display: flex; align-items: center; }
@@ -21,17 +21,18 @@ h1 { font: 600 31px/1.35 'Songti SC', 'Noto Serif CJK SC', serif; margin: 23px 0
 p { margin: 0; color: #555e56; }
 #open { background: var(--green); font-size: 16px; color: white; margin: 29px auto 22px; min-height: 45px; padding-inline: 38px; }
 #open:hover { background: #1a4134; }
-small, #stats, #notice, #privacy { color: #69736b; font-size: 13px; }
+small, #stats, #notice, #privacy { color: var(--muted); font-size: 13px; }
 [data-state=error] h1, #notice[data-warning=true] { color: #a24421; }
 [data-state=loading] #open, [data-state=loading] #local, [data-state=idle] #close, [data-state=error] #close,
 body:not([data-format]) .reading, [data-format] #welcome, [data-format] #privacy, [data-format=epub] .pdf, [data-format=epub] #find { display: none; }
 [data-format] #reader { min-height: 0; min-width: 0; grid-template-columns: minmax(0, 1fr); display: grid; }
 #reader { grid-template-rows: 60px 1fr 58px; }
 #tools { gap: 10px; justify-content: center; padding: 6px 12px; }
-.stepper, #find { background: #fffefa; border-radius: 7px; border: 1px solid var(--edge); height: 36px; }
+.stepper, #find { background: #fffefa; border-radius: 7px; border: 1px solid var(--control-edge); height: 36px; }
 .stepper button { font-size: 20px; height: 34px; min-height: 0; }
 #size { font-size: 13px; min-width: 49px; text-align: center; font-variant-numeric: tabular-nums; }
 #find input { border: 0; background: transparent; width: 148px; min-width: 0; padding-left: 11px; font-size: 14px; }
+#find input::placeholder { color: var(--muted); opacity: 1; }
 #find button { padding: 6px 8px; }
 #mark { background: #ffe7ab; color: #62471b; }
 #mark:enabled:hover { background: #f9cf71; }
@@ -40,7 +41,7 @@ body:not([data-format]) .reading, [data-format] #welcome, [data-format] #privacy
 #strip { width: min(100%, 820px); height: 100%; overflow: clip; position: relative; border: 1px solid var(--edge); border-radius: 3px; }
 #track { position: absolute; inset: 0; display: flex; }
 article { flex: 0 0 100%; min-width: 0; padding: clamp(26px, 5vh, 60px) clamp(26px, 7vw, 94px); display: flex; flex-direction: column; gap: 30px; }
-article span { color: #7b7669; font: italic 16px/1.2 Georgia, serif; border-bottom: 1px solid #e8e5dc; padding-bottom: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+article span { color: var(--chapter-ink); font: italic 16px/1.2 Georgia, serif; border-bottom: 1px solid #e8e5dc; padding-bottom: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 iframe { width: 100%; border: none; flex: 1; min-height: 0; }
 #page { position: relative; flex: none; line-height: 0; }
 canvas { width: 100%; height: 100%; cursor: text; }
@@ -54,7 +55,7 @@ footer { justify-content: space-between; border-top: 1px solid var(--edge); }
 #toc { position: absolute; top: 0; left: 0; bottom: 0; background: var(--paper); z-index: 1; width: min(320px, 85vw); box-shadow: 4px 6px 17px #272b2215; padding: 22px; overflow-y: auto; }
 #toc button { width: 100%; justify-content: flex-start; margin-bottom: 6px; padding: 12px; white-space: normal; overflow-wrap: anywhere; }
 #toc [aria-current=true] { background: #e5eee6; font-weight: bold; }
-#outline { margin-top: 18px; border-top: 1px solid var(--edge); padding: 18px 0; font-size: 13px; color: #69736b; }
+#outline { margin-top: 18px; border-top: 1px solid var(--edge); padding: 18px 0; font-size: 13px; color: var(--muted); }
 #outline button { color: var(--green); margin: 6px 0 0; unicode-bidi: isolate; }
 #destination { position: absolute; width: 10px; height: 10px; border-radius: 50%; background: #bd542a; box-shadow: 0 0 0 5px #bd542a35; transform: translate(-50%,-50%); pointer-events: none; }
 #page .region { position: absolute; background: transparent; min-height: 0; padding: 0; border-radius: 0; }
