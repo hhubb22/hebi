@@ -53,6 +53,56 @@ fn device_anchored_dither_ignores_stride_padding() {
 }
 
 #[test]
+fn gray8_keeps_a_one_level_change_that_monochrome_skips() {
+    let mut panel = Panel::gray8(5, 3, 1).unwrap();
+    let mut mono = Panel::new(5, 3, 1).unwrap();
+    let mut values = [128; 36];
+    let initial = gray(9, 4, &values);
+    panel.queue(0, &initial, 1).unwrap();
+    mono.queue(0, &initial, 1).unwrap();
+    let Refresh::Submit { id, pixels, .. } = panel.poll().unwrap() else {
+        panic!("expected Gray8");
+    };
+    assert_eq!(pixels.stride(), 9);
+    assert_eq!(pixels.bytes(), values);
+    let (other, _) = apply(&mut mono, Waveform::Full, &mut [0; 8]);
+    assert_eq!(panel.confirm(other), None);
+    assert_eq!(panel.confirm(id), Some(1));
+    assert_eq!(mono.confirm(other), Some(1));
+
+    values[35] += 1;
+    let changed = gray(9, 4, &values);
+    mono.queue(0, &changed, 2).unwrap();
+    assert!(matches!(mono.poll().unwrap(), Refresh::NoUpdate(2)));
+    panel.queue(0, &changed, 2).unwrap();
+    let Refresh::Submit {
+        id,
+        rect,
+        waveform,
+        pixels,
+    } = panel.poll().unwrap()
+    else {
+        panic!("expected one changed gray sample");
+    };
+    assert_eq!(waveform, Waveform::Partial);
+    assert_eq!(
+        rect,
+        Rect {
+            left: 5,
+            top: 3,
+            right: 9,
+            bottom: 4
+        }
+    );
+    assert_eq!(pixels.bytes(), values);
+    panel.queue(0, &changed, 3).unwrap();
+    assert_eq!(panel.pixel_bytes(), 3 * values.len());
+    assert_eq!(panel.confirm(id), Some(2));
+    assert!(matches!(panel.poll().unwrap(), Refresh::NoUpdate(3)));
+    assert_eq!(panel.pixel_bytes(), values.len());
+}
+
+#[test]
 fn partial_scanout_matches_full_at_every_edge_and_skips_identical_output() {
     let mut panel = Panel::new(5, 3, 50).unwrap();
     let mut values = [128; 17 * 10];

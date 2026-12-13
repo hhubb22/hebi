@@ -1,4 +1,4 @@
-//! Serial, acknowledgement-driven monochrome display model.
+//! Serial, acknowledgement-driven Gray8 and monochrome display model.
 //! The physical display and the reader's logical position have separate clocks.
 
 use crate::raster::{Format, Surface};
@@ -27,15 +27,22 @@ pub enum Waveform {
     Partial,
 }
 
-/// MSB first, one is white. Unused low bits of the last byte are zero.
+/// Tightly packed device rows. A panel's pixel format is fixed for its lifetime.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Mono {
+pub struct Pixels<const GRAY8: bool> {
     width: u32,
     height: u32,
     bytes: Vec<u8>,
 }
 
-impl Mono {
+/// MSB first, one is white. Unused low bits of the last byte are zero.
+pub type Mono = Pixels<false>;
+
+impl<const GRAY8: bool> Pixels<GRAY8> {
+    fn row_bytes(width: u32) -> usize {
+        (if GRAY8 { width } else { width.div_ceil(8) }) as usize
+    }
+
     /// The input is a complete opaque device canvas, including any row padding.
     pub fn from_gray(gray: &Surface) -> Result<Self, Error> {
         let layout = gray.layout();
@@ -43,7 +50,7 @@ impl Mono {
             return Err(Error::ExpectedGray8);
         }
         let width = layout.width as usize;
-        let stride = width.div_ceil(8);
+        let stride = Self::row_bytes(layout.width);
         // A validated Gray8 surface is at least as large as this packed frame.
         let len = stride * layout.height as usize;
         let mut bytes = Vec::new();
@@ -56,6 +63,10 @@ impl Mono {
         const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
         for (y, row) in gray.bytes().chunks_exact(layout.stride).enumerate() {
             let out = &mut bytes[y * stride..][..stride];
+            if GRAY8 {
+                out.copy_from_slice(&row[..width]);
+                continue;
+            }
             for (x, &value) in row[..width].iter().enumerate() {
                 if value >= BAYER[y % 4][x % 4] * 16 + 8 {
                     out[x / 8] |= 0x80 >> (x % 8);
@@ -76,7 +87,7 @@ impl Mono {
         self.height
     }
     pub fn stride(&self) -> usize {
-        self.width.div_ceil(8) as usize
+        Self::row_bytes(self.width)
     }
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
@@ -91,7 +102,7 @@ impl Mono {
         }
     }
 
-    /// Merge all changed bits into one rectangle before panel alignment.
+    /// Merge all changed pixels into one rectangle before panel alignment.
     fn dirty(&self, old: &Self, ax: u32, ay: u32) -> Option<Rect> {
         let mut left = self.width;
         let mut top = self.height;
@@ -103,10 +114,15 @@ impl Mono {
             if diff == 0 {
                 continue;
             }
-            let x = (i % stride) as u32 * 8;
+            let x = (i % stride) as u32;
             let y = (i / stride) as u32;
-            left = left.min(x + diff.leading_zeros());
-            right = right.max(x + (8 - diff.trailing_zeros()));
+            if GRAY8 {
+                left = left.min(x);
+                right = right.max(x + 1);
+            } else {
+                left = left.min(x * 8 + diff.leading_zeros());
+                right = right.max(x * 8 + (8 - diff.trailing_zeros()));
+            }
             top = top.min(y);
             bottom = y + 1;
         }
@@ -124,7 +140,7 @@ impl Mono {
 
 #[derive(Debug)]
 #[must_use]
-pub enum Refresh<'a, T> {
+pub enum Refresh<'a, T, const GRAY8: bool = false> {
     Idle,
     Busy,
     NeedsResync,
@@ -135,41 +151,52 @@ pub enum Refresh<'a, T> {
         id: u64,
         waveform: Waveform,
         rect: Rect,
-        pixels: &'a Mono,
+        pixels: &'a Pixels<GRAY8>,
     },
 }
 
-struct Canvas {
+struct Canvas<const GRAY8: bool> {
     epoch: u64,
-    pixels: Mono,
+    pixels: Pixels<GRAY8>,
 }
 
-struct Target<T> {
-    canvas: Canvas,
+struct Target<T, const GRAY8: bool> {
+    canvas: Canvas<GRAY8>,
     ticket: T,
 }
 
-struct Flight<T> {
+struct Flight<T, const GRAY8: bool> {
     id: u64,
     waveform: Waveform,
-    target: Target<T>,
+    target: Target<T, GRAY8>,
 }
 
 /// One instance per physical panel. T identifies the view's candidate frame.
-pub struct Panel<T> {
+pub struct Panel<T, const GRAY8: bool = false> {
     align_x: u32,
     align_y: u32,
     partial_limit: u32,
     partial_count: u32,
-    confirmed: Option<Canvas>,
-    flight: Option<Flight<T>>,
-    queued: Option<Target<T>>,
+    confirmed: Option<Canvas<GRAY8>>,
+    flight: Option<Flight<T, GRAY8>>,
+    queued: Option<Target<T, GRAY8>>,
     needs_resync: bool,
 }
 
 impl<T> Panel<T> {
-    /// A zero partial limit requests full refreshes for every change.
+    /// Monochrome output. A zero partial limit requests full refreshes for every change.
     pub fn new(align_x: u32, align_y: u32, partial_limit: u32) -> Result<Self, Error> {
+        Self::configured(align_x, align_y, partial_limit)
+    }
+
+    /// Keep all eight bits per pixel, discarding only the input row padding.
+    pub fn gray8(align_x: u32, align_y: u32, partial_limit: u32) -> Result<Panel<T, true>, Error> {
+        Panel::configured(align_x, align_y, partial_limit)
+    }
+}
+
+impl<T, const GRAY8: bool> Panel<T, GRAY8> {
+    fn configured(align_x: u32, align_y: u32, partial_limit: u32) -> Result<Self, Error> {
         if align_x == 0 || align_y == 0 {
             return Err(Error::InvalidAlignment);
         }
@@ -185,12 +212,25 @@ impl<T> Panel<T> {
         })
     }
 
+    /// Pixel payload retained by this panel, excluding the caller's Gray8 surface.
+    pub fn pixel_bytes(&self) -> usize {
+        [
+            self.confirmed.as_ref(),
+            self.flight.as_ref().map(|f| &f.target.canvas),
+            self.queued.as_ref().map(|q| &q.canvas),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|c| c.pixels.bytes.len())
+        .sum()
+    }
+
     /// Change epoch on navigation, rotation, zoom or calibration changes.
     /// Only the newest waiting frame survives; return any displaced ticket.
     pub fn queue(&mut self, epoch: u64, gray: &Surface, ticket: T) -> Result<Option<T>, Error> {
         let canvas = Canvas {
             epoch,
-            pixels: Mono::from_gray(gray)?,
+            pixels: Pixels::from_gray(gray)?,
         };
         Ok(self
             .queued
@@ -199,7 +239,7 @@ impl<T> Panel<T> {
     }
 
     /// Compare only against acknowledged output, even if logically superseded.
-    pub fn poll(&mut self) -> Result<Refresh<'_, T>, Error> {
+    pub fn poll(&mut self) -> Result<Refresh<'_, T, GRAY8>, Error> {
         if self.needs_resync {
             return Ok(Refresh::NeedsResync);
         }
