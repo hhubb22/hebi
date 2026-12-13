@@ -8,6 +8,59 @@ const inputs = JSON.parse(readFileSync(0, "utf8"));
 const { cases, expected } = JSON.parse(readFileSync(new URL("./compat.json", import.meta.url)));
 const browser = await chromium.launch({ channel: process.env.HEBI_BROWSER });
 const { server, url } = await serve();
+async function checkNavigation(page, id, file) {
+  const ncx = id === "dual-epub2";
+  const menu = page.locator("#toc button");
+  const labels = await menu.allTextContents();
+  assert.deepEqual(labels, ncx ? ["NCX second", "NCX first", "NCX section", "第 3 页"]
+                               : ["NAV first", "NAV second", "第 3 页"]);
+  assert.equal(await page.locator("article").count(), 3);
+  const visits = [];
+  async function check(index, text) {
+    await page.waitForFunction(() => document.body.dataset.state === "ready");
+    assert.equal(await page.locator("#position").evaluate(el => el.value), index + " / 3");
+    const frame = page.frames().find(f => f.url().endsWith("/chapter.html"));
+    assert.ok((await frame.locator("body").innerText()).includes(text));
+    visits.push(index);
+    return frame;
+  }
+  async function jump(i) {
+    await page.click("#contents");
+    await menu.nth(i).click();
+  }
+  await check(1, "Text start");
+  await jump(ncx ? 0 : 1);
+  await check(2, "Text chapter B");
+  await page.click("#next");
+  await check(3, "Text start");
+  await page.reload();
+  await page.setInputFiles("#file", file);
+  await check(3, "Text start");
+  assert.match(await page.textContent("#notice"), /已恢复进度/);
+  await page.click("#prev");
+  await check(2, "Text chapter B");
+  await jump(ncx ? 1 : 0);
+  const top = await check(1, "Text start");
+  assert.ok(await top.locator("#s2").evaluate(el => el.getBoundingClientRect().top > innerHeight));
+  if (ncx) {
+    await jump(2);
+    for (const reopen of [false, true]) {
+      if (reopen) {
+        await page.reload();
+        await page.setInputFiles("#file", file);
+      }
+      const frame = await check(1, "Text section");
+      assert.ok(await frame.locator("#s2").evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= innerHeight && scrollY > 0;
+      }));
+      assert.equal(await page.textContent("#toc [aria-current]"), "NCX section");
+      if (reopen) assert.match(await page.textContent("#notice"), /已恢复进度/);
+    }
+  }
+  return { labels, visits };
+}
+
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(10000);
@@ -17,11 +70,12 @@ try {
     const test = expected[cases[id].compatible];
     const pdf = cases[id].version.startsWith("PDF");
     await page.goto(url);
-    await page.setInputFiles("#file", {
+    const file = {
       name: id + (pdf ? ".pdf" : ".epub"),
       mimeType: pdf ? "application/pdf" : "application/epub+zip",
       buffer: Buffer.from(data, "base64"),
-    });
+    };
+    await page.setInputFiles("#file", file);
     await page.waitForFunction(() => ["ready", "error"].includes(document.body.dataset.state));
     const state = await page.getAttribute("body", "data-state");
     const message = await page.textContent(state === "ready" ? "#notice" : "#hint");
@@ -40,8 +94,9 @@ try {
       assert.ok(await page.locator("#page canvas").first().evaluate(c =>
         c.getContext("2d").getImageData(0, 0, c.width, c.height).data.some(v => v !== 255)), id);
     }
+    const navigation = id.startsWith("dual-") ? await checkNavigation(page, id, file) : undefined;
     assert.deepEqual(errors, []);
-    results.push({ id, state, message });
+    results.push({ id, state, message, navigation });
   }
   console.log(JSON.stringify({ chromium: browser.version(), mode: "default", results }));
 } finally {

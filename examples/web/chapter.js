@@ -85,10 +85,19 @@ addEventListener("message", async ({ source, ports, data }) => {
     const ranges = data.marks.map(({ start, end }) => map.project(start, end)).filter(Boolean);
     CSS.highlights.set("hebi", new Highlight(...ranges));
     if (data.clear) getSelection().removeAllRanges();
-    if (data.restore && ranges.length && !chapter.fixed) map.reveal(ranges[0]);
+    if (data.restore && !chapter.focus && ranges.length && !chapter.fixed) map.reveal(ranges[0]);
   };
   // Force style resolution before awaiting the current FontFaceSet promise.
   root.getBoundingClientRect();
   await Promise.allSettled([document.fonts.ready, ...Array.from(document.images, img => img.decode())]);
-  requestAnimationFrame(() => requestAnimationFrame(() => port.postMessage({ type: "shown" })));
+  const sections = [];
+  if (chapter.focus && !chapter.fixed) {
+    const range = map.project(chapter.focus);
+    if (!range) throw Error("unmapped chapter focus");
+    map.reveal(range);
+    for (let el = range.startContainer.parentElement; el; el = el.parentElement) {
+      if (el.id) sections.push(el.id);
+    }
+  }
+  requestAnimationFrame(() => requestAnimationFrame(() => port.postMessage({ type: "shown", sections })));
 }, { once: true });

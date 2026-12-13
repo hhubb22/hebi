@@ -1284,3 +1284,8 @@ fn diagnostic_limits_keep_the_rejection_and_never_copy_input_strings() {
         assert!(!json.contains("private") && !json.contains("sensitive"));
     }
 }
+
+#[path = "epub/epub2.rs"]
+mod epub2;
+#[path = "epub/flags.rs"]
+mod flags;

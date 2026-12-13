@@ -63,7 +63,8 @@ def main():
         if sha256(data).hexdigest() != case["sha256"]:
             raise SystemExit(f"Input hash mismatch: {key}")
         for mode in MODES:
-            requests.append(dict(id=key, mode=mode, data=base64.b64encode(data).decode()))
+            requests.append(dict(id=key, mode=mode, data=base64.b64encode(data).decode(),
+                                 checkToc="navigation" in manifest["expected"][case[mode]]))
 
     results = subprocess.check_output(
         ["node", "scripts/compat.mjs", str(WASM)], cwd=ROOT, input=json.dumps(requests).encode()
