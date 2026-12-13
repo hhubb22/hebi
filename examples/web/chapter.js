@@ -79,7 +79,13 @@ addEventListener("message", async ({ source, ports, data }) => {
     port.postMessage({ type: "selection", range: hit?.kind === "source" ? hit : null });
   });
   document.addEventListener("keydown", event => {
-    if (["ArrowLeft", "ArrowRight"].includes(event.key)) port.postMessage({ type: "key", key: event.key });
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = event.target;
+    if (target?.isContentEditable ||
+      target?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true'], [contenteditable='plaintext-only']")) return;
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    if (!getSelection()?.isCollapsed) return;
+    port.postMessage({ type: "key", key: event.key });
   });
   port.onmessage = ({ data }) => {
     const ranges = data.marks.map(({ start, end }) => map.project(start, end)).filter(Boolean);

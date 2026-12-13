@@ -135,6 +135,7 @@ function render(index) {
   const epub = book.meta.format === "epub";
   $("detail")?.remove();
   $("outline")?.remove();
+  $("annotations")?.remove();
   $("page")?.querySelectorAll(".region").forEach(button => button.remove());
   book.port?.close();
   book.port = book.pdf = null;
@@ -266,49 +267,83 @@ function pageDetails(book) {
     }
     $("toc").append(list);
   }
-  // Keep the hit area in the same transformed quadrilateral as the pixels.
-  function region(quad, entry, label) {
-    const points = quad.map(project);
+  const pageWidth = book.pdf.width / dpr, pageHeight = book.pdf.height / dpr;
+  const minTarget = 24;
+  function showDetail(entry, label, returnFocus) {
+    select(null);
+    $("destination")?.remove();
+    $("detail")?.remove();
+    const card = document.createElement("aside");
+    card.id = "detail";
+    card.setAttribute("role", "status");
+    const close = document.createElement("button");
+    close.setAttribute("aria-label", "关闭详情");
+    close.textContent = "×";
+    close.onclick = () => { card.remove(); returnFocus?.focus(); };
+    const title = document.createElement("strong");
+    title.textContent = label;
+    card.append(close, title);
+    for (const value of [entry.text, entry.alt]) {
+      if (!value) continue;
+      const line = document.createElement("p");
+      line.textContent = value;
+      card.append(line);
+    }
+    $("reader").append(card);
+  }
+  // Merge multi-quad entries and expand small hit boxes to at least 24x24 CSS px.
+  function region(quads, entry, label) {
+    const projected = quads.map(quad => quad.map(project));
+    const points = projected.flat();
+    if (!points.length) return null;
     const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
-    const left = Math.min(...xs), top = Math.min(...ys);
-    const w = Math.max(...xs) - left, h = Math.max(...ys) - top;
-    if (!w || !h) return;
+    const rawLeft = Math.min(...xs), rawTop = Math.min(...ys);
+    const rawW = Math.max(...xs) - rawLeft, rawH = Math.max(...ys) - rawTop;
+    if (!rawW || !rawH) return null;
+    const w = Math.min(pageWidth, Math.max(rawW, minTarget));
+    const h = Math.min(pageHeight, Math.max(rawH, minTarget));
+    const left = Math.max(0, Math.min(pageWidth - w, rawLeft + (rawW - w) / 2));
+    const top = Math.max(0, Math.min(pageHeight - h, rawTop + (rawH - h) / 2));
     const button = document.createElement("button");
     button.className = "region";
     button.setAttribute("aria-label", entry.alt || label);
     button.title = label;
-    Object.assign(button.style, { left: `${left}px`, top: `${top}px`, width: `${w}px`, height: `${h}px`,
-      clipPath: `polygon(${points.map(([x,y]) => `${x-left}px ${y-top}px`).join(",")})` });
-    button.onclick = () => {
-      select(null);
-      $("destination")?.remove();
-      $("detail")?.remove();
-      const card = document.createElement("aside");
-      card.id = "detail";
-      card.setAttribute("role", "status");
-      const close = document.createElement("button");
-      close.setAttribute("aria-label", "关闭详情");
-      close.textContent = "×";
-      close.onclick = () => { card.remove(); button.focus(); };
-      const title = document.createElement("strong");
-      title.textContent = label;
-      card.append(close, title);
-      for (const value of [entry.text, entry.alt]) {
-        if (!value) continue;
-        const line = document.createElement("p");
-        line.textContent = value;
-        card.append(line);
-      }
-      $("reader").append(card);
-    };
+    const style = { left: `${left}px`, top: `${top}px`, width: `${w}px`, height: `${h}px` };
+    if (projected.length === 1 && rawW >= minTarget && rawH >= minTarget) {
+      style.clipPath = `polygon(${projected[0].map(([x, y]) => `${x - left}px ${y - top}px`).join(",")})`;
+    }
+    Object.assign(button.style, style);
+    button.onclick = () => showDetail(entry, label, button);
     page.append(button);
+    return button;
   }
-  for (const figure of details.figures) region(figure.quad, figure, "图片说明");
+  const items = [];
+  for (const figure of details.figures) {
+    const button = region([figure.quad], figure, "图片说明");
+    items.push({ entry: figure, label: "图片说明", button });
+  }
   for (const note of details.notes) {
     if (!note.text) continue;
-    const [x,y,r,t] = note.rect;
-    const quads = note.quads.length ? note.quads : [[[x,y],[r,y],[r,t],[x,t]]];
-    for (const quad of quads) region(quad, note, "原文批注");
+    const [x, y, r, t] = note.rect;
+    const quads = note.quads.length ? note.quads : [[[x, y], [r, y], [r, t], [x, t]]];
+    const button = region(quads, note, "原文批注");
+    items.push({ entry: note, label: "原文批注", button });
+  }
+  if (items.length) {
+    const list = document.createElement("section");
+    list.id = "annotations";
+    list.textContent = "本页批注与图片";
+    for (const { entry, label, button } of items) {
+      const link = document.createElement("button");
+      const summary = entry.alt || entry.text;
+      link.textContent = summary ? `${label}：${summary}` : label;
+      link.onclick = () => {
+        contents(false);
+        showDetail(entry, label, button || $("contents"));
+      };
+      list.append(link);
+    }
+    $("toc").append(list);
   }
 }
 
@@ -397,7 +432,16 @@ function key(key) {
     render(active.index + ((key === "ArrowLeft") === !!active.meta.rtl ? 1 : -1));
   }
 }
-window.addEventListener("keydown", e => { if (e.target.tagName !== "INPUT") key(e.key); });
+function editable(target) {
+  return !!(target?.isContentEditable ||
+    target?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true'], [contenteditable='plaintext-only']"));
+}
+window.addEventListener("keydown", e => {
+  if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (editable(e.target)) return;
+  if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && (!getSelection()?.isCollapsed || active?.selection?.epub)) return;
+  key(e.key);
+});
 function resize() {
   if (active?.meta) render(active.index);
 }
