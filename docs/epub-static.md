@@ -13,14 +13,14 @@
 3. 在隔离表面禁用脚本、网络、文件访问与自主导航。截获 `hebi-resource:` 请求，按**当前视图与挂载**调用 `view.resource(access, id, url)`，完整匹配 URL，按返回的 `media_type` 交付字节，不嗅探类型。拒绝其他地址，不把原始包路径当作授权。桥接时还要核对消息来源，不能只信 URL。若转换为 Blob URL，宿主负责限制生命周期并撤销。
 4. 切章会先释放本视图的旧挂载，包括新章加载失败的情形。离开阅读面调用 `view.unmount()`。换源、关闭或撤权时销毁表面、视图和宿主缓存；旧代次不能凭新许可继续使用。接口只能阻止后续交付，不能撤回宿主已复制的字节。
 
-`Chapter.occurrence` 是包括非线性项的零基 spine 序号；`path` 是实际选中的 XHTML 成员名。进度要按出现序号区分，不能只用文件名。`texts` 的 `path` 从原文 `html` 元素开始，逐层取零基子节点下标，空白和注释也计数。已删节点用空注释占位。`data-hebi-link` 是 `links` 数组下标：纯片段留在本次出现，显式路径取首个线性出现，没有线性项才取非线性项。抵达后按解码后的 ID 查询 `fragments`。
+`Chapter.occurrence` 是包括非线性项的零基 spine 序号；`path` 是实际选中的内容成员名。进度要按出现序号区分，不能只用文件名。`texts` 的 `path` 从原文 `html` 元素开始，逐层取零基子节点下标，空白和注释也计数。已删节点用空注释占位。`data-hebi-link` 是 `links` 数组下标：纯片段留在本次出现，显式路径取首个线性出现，没有线性项才取非线性项。抵达后按解码后的 ID 查询 `fragments`。
 
 ## 在浏览器和 WebView 中显示
 
 [示例宿主](../examples/web/book.js)每次换章、改字号或变更视口都新建不允许同源访问的 iframe 和消息通道。父页面只接收当前打开实例与当前帧的回执。子帧只运行[固定适配器](../examples/web/chapter.js)和 [CfiMap](../examples/web/cfi-map.js)，不允许出版物脚本。[CSP](../examples/web/chapter.html)默认拒绝加载，仅为样式开放内联声明、为字体和图片开放 `blob:`，不开放联网或读取本地文件。
 
 - 父页面一次交付 `{chapter, font, bytes}` 和一个端口。`chapter.assets` 用本次挂载的完整 URL 作键；各项的 `type` 来自清单，`start..end` 是同一 `Uint8Array` 的半开字节区间。无资源时可以没有 `bytes`。只接入 Rust 重新生成的 XHTML 和 CSS，不能直接传原件。适配器在挂入 DOM 前展开包内样式表、绑定本帧的 Blob URL，离开时撤销。
-- 内联样式、`style` 和包内 CSS 中的 `-epub-writing-mode`、`-epub-text-orientation` 转成标准声明，`sideways-right` 按 `sideways` 处理。触发布局并等待当前字体集和图片解码完成或失败，再经两次动画帧回调报告 `shown`。这不是所需字体确实参与绘制的证明。
+- 内联样式、`style` 和包内 CSS 中的 `-epub-writing-mode`、`-epub-text-orientation` 转成标准声明，`sideways-right` 按 `sideways` 处理。触发布局并等待当前字体集和图片解码。纯图章须至少有一张解码成功且与视口相交的可见图片，才经两次动画帧回调报告 `shown`。这不是所需字体确实参与绘制的证明。
 - `fixed` 为真时按 `[宽, 高]` 的 `viewport` 等比缩放并裁剪，不把作者的正文强行排到视口宽度。只在明确指定 `Left` 或 `Right` 且 `spread` 允许时保留对侧空槽；`Auto` 在横屏允许。其余情况居中单页。示例一次只挂一章，不合成两个有内容的页面。
 - 高亮保存源端点，不存屏幕坐标。先用 `map.reveal(range)` 在两个轴上滚动到目标，再取 `map.geometry(range)` 的 `rects` 与 `hit(x, y)`。坐标相对章节视口，单位为 CSS 像素。换帧、字体加载或几何变化后丢弃旧结果，按源端点重投影；固定版式的空槽和裁剪区不能命中正文。
 
@@ -34,7 +34,7 @@
 
 - `progression` 不改变逻辑阅读顺序。`layout`、`spread` 采用包级默认值和 itemref 覆盖，`slot` 只提示合成槽位。预分页 XHTML 需要正整数宽高的 `viewport`。本接口不做分页、字形绘制、CFI 或显示确认。
 - 仅接受包内相对路径与清单声明的类型。支持常见正文元素、`img`、头部样式表、内联声明、简单选择器与 `@font-face`。保留书写模式、文字朝向等排版声明，包括 `-epub-` 前缀。CSS 的单个 `url()` 相对于所在 XHTML 或 CSS 解析。不支持 `@import`、嵌套规则、多源字体、CSS 转义与任意函数。未知元素、属性和声明可能被丢弃。
-- 普通 PNG、JPEG、GIF、WebP、TrueType/OpenType、WOFF、WOFF2 仅检查类型与文件头，解码仍须限额。未实现 SVG 或 MathML 排版。声明 `scripted` 的章节优先走 manifest 回退，没有时要求正文 `noscript`；不运行出版物代码。
+- 普通 PNG、JPEG、GIF、WebP、TrueType/OpenType、WOFF、WOFF2 仅检查类型与文件头，解码仍须限额。[单图 SVG](epub-images.md) 可转换为受控图片。一般 SVG 和 MathML 排版尚未实现。声明 `scripted` 的章节优先走 manifest 回退，没有时要求正文 `noscript`；不运行出版物代码。
 - 缺件或能力不足时，沿作者的 `fallback` 最多检查 8 项并检测环路。章节不可用返回 `chapter::Error::Unavailable`，宿主可调用 `publication.toc(&cancel)` 返回目录。局部资源缺失见 `Chapter.missing`。损坏、取消、源变化和超限不靠回退掩盖。除容器与 XML 限制外，单次挂载对成员大小、路径和引用等合计扣减 16 MiB，最多 256 个资源和 256 个缺失条目；这不是进程峰值内存保证。
 
 ## 复验

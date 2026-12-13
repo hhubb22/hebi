@@ -79,7 +79,7 @@ addEventListener("message", async ({ source, ports, data }) => {
     :root { --hebi-font-size: ${font / 16}rem; --hebi-line-height: 1.72; }
     :where(body) { color: #292c26; font-family: Georgia, 'Liberation Serif', IPAGothic, serif; padding-inline: 1px; }
     :where(p) { margin: 0; margin-block-end: 1em; }
-    :where(img) { max-inline-size: 100%; }
+    :where(img) { max-inline-size: 100%; max-block-size: 100vh; object-fit: contain; }
   `;
   }
   style.textContent += `
@@ -88,7 +88,10 @@ addEventListener("message", async ({ source, ports, data }) => {
   `;
   document.head.append(style);
   if (baseLoaded) await baseLoaded;
+  // An authored body rule such as 1em outranks the default :where(body).
+  if (!chapter.fixed && !chapter.imageOnly) document.body.style.fontSize = "var(--hebi-font-size)";
   document.addEventListener("selectionchange", () => {
+    if (chapter.fallback || chapter.imageOnly) return;
     const selection = getSelection();
     const hit = !selection.isCollapsed && map.read(selection.getRangeAt(0));
     port.postMessage({ type: "selection", range: hit?.kind === "source" ? hit : null });
@@ -100,10 +103,31 @@ addEventListener("message", async ({ source, ports, data }) => {
     const ranges = data.marks.map(({ start, end }) => map.project(start, end)).filter(Boolean);
     CSS.highlights.set("hebi", new Highlight(...ranges));
     if (data.clear) getSelection().removeAllRanges();
-    if (data.restore && ranges.length && !chapter.fixed) map.reveal(ranges[0]);
+    if (data.restore && !chapter.focus && ranges.length && !chapter.fixed) map.reveal(ranges[0]);
   };
   // Force style resolution before awaiting the current FontFaceSet promise.
   root.getBoundingClientRect();
-  await Promise.allSettled([document.fonts.ready, ...Array.from(document.images, img => img.decode())]);
-  requestAnimationFrame(() => requestAnimationFrame(() => port.postMessage({ type: "shown" })));
+  const images = Array.from(document.images);
+  const decoded = await Promise.allSettled(images.map(img => img.decode()));
+  await document.fonts.ready;
+  if (chapter.imageOnly && !images.some((img, i) => {
+    if (decoded[i].status !== "fulfilled" || !img.naturalWidth || !img.naturalHeight ||
+        !img.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const rect = img.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.left < innerWidth && rect.top < innerHeight
+      && rect.right > 0 && rect.bottom > 0;
+  })) {
+    port.postMessage({ type: "imageError" });
+    return;
+  }
+  const sections = [];
+  if (chapter.focus && !chapter.fixed) {
+    const range = map.project(chapter.focus);
+    if (!range) throw Error("unmapped chapter focus");
+    map.reveal(range);
+    for (let el = range.startContainer.parentElement; el; el = el.parentElement) {
+      if (el.id) sections.push(el.id);
+    }
+  }
+  requestAnimationFrame(() => requestAnimationFrame(() => port.postMessage({ type: "shown", sections })));
 }, { once: true });

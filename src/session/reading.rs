@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     access::{AccessError, AccessLease, Operation},
+    compat::{self, Cause, Location, Options},
     epub::{
         self, Container,
         chapter::Chapter,
@@ -68,25 +69,51 @@ impl<'s> Document<'s> {
     /// Execute the current Probe off the event loop. The host reports Public
     /// or Protected to the opening protocol according to its access policy.
     pub fn probe(budget: &BudgetedSession, source: &'s dyn ByteSource) -> Result<Self, Error> {
-        let probe = budget
+        Self::probe_with_options(budget, source, Options::default())
+    }
+
+    /// Bind a policy and an optional host log to this opening snapshot.
+    pub fn probe_with_options(
+        budget: &BudgetedSession,
+        source: &'s dyn ByteSource,
+        options: Options<'s>,
+    ) -> Result<Self, Error> {
+        let (id, cancel) = budget
             .session()
             .pending
             .filter(|p| p.stage == Stage::Probe)
-            .ok_or(Error::Stale)?;
-        let cancel = budget.cancellation(probe.id).ok_or(Error::Stale)?;
+            .and_then(|p| budget.cancellation(p.id).map(|cancel| (p.id, cancel)))
+            .ok_or_else(|| {
+                options.reject(compat::Stage::Probe, Location::Source, Cause::Stale);
+                Error::Stale
+            })?;
         let header = source
             .read(0..source.size().min(4), &cancel)
+            .inspect_err(|e| options.reject(compat::Stage::Probe, Location::Source, e))
             .map_err(Error::Read)?;
         let format = if header == b"PK\x03\x04" {
-            Format::Epub(Container::open(source, Default::default(), &cancel).map_err(Error::Epub)?)
+            Format::Epub(
+                Container::open_with_options(source, Default::default(), &cancel, options)
+                    .map_err(Error::Epub)?,
+            )
         } else {
-            Format::Pdf(Bootstrap::open(source, &cancel, Default::default()).map_err(Error::Pdf)?)
+            Format::Pdf(
+                Bootstrap::open_with_options(source, &cancel, Default::default(), options)
+                    .map_err(Error::Pdf)?,
+            )
         };
         Ok(Self {
-            instance: probe.id.instance,
+            instance: id.instance,
             source,
             format,
         })
+    }
+
+    fn options(&self) -> Options<'s> {
+        match &self.format {
+            Format::Epub(book) => book.options,
+            Format::Pdf(pdf) => pdf.options,
+        }
     }
 
     /// Execute LoadRoot. A trusted version comes from storage, never from the
@@ -99,16 +126,25 @@ impl<'s> Document<'s> {
         access: Option<AccessLease>,
         now: u64,
     ) -> Result<(Reader<P, G>, Content<'_>), Error> {
+        let reject = |cause| {
+            self.options()
+                .reject(compat::Stage::LoadRoot, Location::Source, cause)
+        };
         let load = budget
             .session()
             .pending
             .filter(|p| p.stage == Stage::LoadRoot && p.id.instance == self.instance)
-            .ok_or(Error::Stale)?;
+            .ok_or_else(|| {
+                reject(Cause::Stale);
+                Error::Stale
+            })?;
         if let Some(grant) = &access {
             grant
                 .check(budget.session(), now, Operation::Read)
+                .inspect_err(|_| reject(Cause::Access))
                 .map_err(Error::Access)?;
         } else if load.generation != 0 {
+            reject(Cause::Access);
             return Err(Error::Access(AccessError::Locked));
         }
         if document_id.is_empty() || version.as_deref() == Some("") {
@@ -120,7 +156,10 @@ impl<'s> Document<'s> {
                 Revision::Temporary(format!("{}:{}", self.instance.session, self.instance.open))
             }
         };
-        let cancel = budget.cancellation(load.id).ok_or(Error::Stale)?;
+        let cancel = budget.cancellation(load.id).ok_or_else(|| {
+            reject(Cause::Stale);
+            Error::Stale
+        })?;
         let (root, order): (_, Vec<_>) = match &self.format {
             Format::Epub(container) => {
                 let book = Publication::open(container, &cancel).map_err(Error::Epub)?;
@@ -180,10 +219,20 @@ impl Content<'_> {
     /// Resolve only the requested unit. EPUB layout backends use the
     /// publication's resource bridge, never an unchecked host path.
     pub fn read(&self, job: &Render) -> Result<Input<'_>, Error> {
+        let (stage, location) = match job.target {
+            Target::Chapter(id) => (compat::Stage::Chapter, Location::Spine(id.0)),
+            Target::Page(index) => (compat::Stage::Page, Location::Page(index)),
+        };
         if job.id.instance != self.document.instance {
+            self.document
+                .options()
+                .reject(stage, location, Cause::Stale);
             return Err(Error::Stale);
         }
-        job.cancel.check().map_err(Error::Read)?;
+        job.cancel
+            .check()
+            .inspect_err(|e| self.document.options().reject(stage, location, e))
+            .map_err(Error::Read)?;
         match (&self.root, job.target) {
             (Root::Epub(book), Target::Chapter(occurrence)) => {
                 let (_, chapter) = book

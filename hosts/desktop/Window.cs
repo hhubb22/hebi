@@ -256,13 +256,25 @@ static partial class Probe {
             Require(await navigation.Task && core.Source == url && Served.Contains("application/xhtml+xml"), "chapter navigation");
             navigation = null;
             string result = await Script("(() => {\n" + Map + @"
-                window.hebi = new CfiMap(document.documentElement, " + Json.Serialize(Page.chapter) + @");
+                const chapter = " + Json.Serialize(Page.chapter) + @";
+                window.hebi = new CfiMap(document.documentElement, chapter);
                 const style = document.createElementNS(document.documentElement.namespaceURI, 'style');
                 style.textContent = ':root { --hebi-font-size: " + (size / 80.0).ToString(System.Globalization.CultureInfo.InvariantCulture) + @"rem; --hebi-line-height: 1.6; }' +
                     'body { padding: 2rem; color: #24332f; font-family: Georgia, serif; font-size: var(--hebi-font-size, 1rem); line-height: var(--hebi-line-height, 1.6); }' +
                     '::highlight(hebi) { background: #ffdf72; color: #202020; }';
                 document.head.append(style);
-                return document.contentType === 'application/xhtml+xml' && document.body.getBoundingClientRect().height > 0;
+                if (document.contentType !== 'application/xhtml+xml') return false;
+                if (chapter.texts.some(t => t.text.trim())) {
+                    document.body.style.fontSize = 'var(--hebi-font-size)';
+                    return document.body.getBoundingClientRect().height > 0;
+                }
+                return Array.from(document.images).some(img => {
+                    if (!img.complete || !img.naturalWidth || !img.naturalHeight ||
+                        !img.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+                    const r = img.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 &&
+                        r.left < innerWidth && r.top < innerHeight;
+                });
             })()");
             Require(result == "true", "chapter source map or layout");
             using (var stream = new MemoryStream()) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);

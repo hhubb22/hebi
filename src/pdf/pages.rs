@@ -280,14 +280,15 @@ pub(super) enum Object {
     },
 }
 
-fn direct_partial(
+pub(super) fn direct_partial(
     bytes: &[u8],
     id: ObjectRef,
     offset: Physical,
     eof: bool,
-) -> std::result::Result<Object, syntax::ParseError> {
+) -> std::result::Result<(Object, &[u8]), syntax::ParseError> {
     let mut input = Cursor(bytes);
-    if input.number_partial(eof)? != u64::from(id.0)
+    if bytes.first().is_some_and(|c| !c.is_ascii_digit())
+        || input.number_partial(eof)? != u64::from(id.0)
         || input.number_partial(eof)? != u64::from(id.1)
     {
         return Err(syntax::ParseError::Error(Error::Invalid));
@@ -298,7 +299,7 @@ fn direct_partial(
         b"stream" if value.starts_with(b"<<") => {
             input.stream_eol_partial(eof)?;
             let prefix = (bytes.len() - input.0.len()) as u64;
-            Ok(Object::Stream {
+            let object = Object::Stream {
                 dictionary: value.to_vec(),
                 start: Physical(
                     offset
@@ -306,15 +307,18 @@ fn direct_partial(
                         .checked_add(prefix)
                         .ok_or(syntax::ParseError::Error(Error::Bounds))?,
                 ),
-            })
+            };
+            Ok((object, input.0))
         }
-        b"endobj" => Ok(Object::Value(value.to_vec())),
+        b"endobj" => Ok((Object::Value(value.to_vec()), input.0)),
         _ => Err(syntax::ParseError::Error(Error::Invalid)),
     }
 }
 
 pub(super) fn direct(bytes: &[u8], id: ObjectRef, offset: Physical, eof: bool) -> Result<Object> {
-    direct_partial(bytes, id, offset, eof).map_err(syntax::ParseError::into_error)
+    direct_partial(bytes, id, offset, eof)
+        .map(|(object, _)| object)
+        .map_err(syntax::ParseError::into_error)
 }
 
 impl<'src> Bootstrap<'src> {
@@ -378,7 +382,7 @@ impl<'src> Bootstrap<'src> {
                         }
                         Err(syntax::ParseError::Incomplete) => return Err(Error::Invalid),
                         Err(syntax::ParseError::Error(error)) => return Err(error),
-                        Ok(mut object) => {
+                        Ok((mut object, _)) => {
                             if let Some(key) = key {
                                 key.strings(&mut object, self.limits.section_bytes, cancel)?;
                             }
@@ -434,6 +438,11 @@ impl<'src> Bootstrap<'src> {
     /// Open only the catalog and page-tree root. The root's declared count
     /// bounds lookup. Descendants are checked as their paths are visited.
     pub fn page_tree(&self, cancel: &Cancellation) -> Result<PageTree<'_, 'src>> {
+        self.load_tree(cancel)
+            .inspect_err(|e| self.options.reject(Stage::LoadRoot, Location::Catalog, e))
+    }
+
+    fn load_tree(&self, cancel: &Cancellation) -> Result<PageTree<'_, 'src>> {
         let bytes = self.object(self.root.ok_or(Error::Invalid)?, cancel)?;
         let catalog = Cursor(&bytes).dict()?;
         if required(&catalog, b"/Type")? != b"/Catalog" {
@@ -444,7 +453,9 @@ impl<'src> Bootstrap<'src> {
             let name = self.resolve(value, cancel)?;
             match name.as_slice() {
                 [b'/', major @ b'0'..=b'9', b'.', minor @ b'0'..=b'9'] => {
-                    version = version.max((major - b'0', minor - b'0'));
+                    let declared = (major - b'0', minor - b'0');
+                    check_version(declared)?;
+                    version = version.max(declared);
                 }
                 _ => return Err(Error::Invalid),
             }
@@ -525,6 +536,14 @@ impl PageTree<'_, '_> {
     /// Select a zero-based page by skipping preceding subtrees using /Count.
     /// Only selected ancestors contribute inheritable attributes.
     pub fn page(&self, page_index: usize, cancel: &Cancellation) -> Result<Page> {
+        self.read_page(page_index, cancel).inspect_err(|e| {
+            self.pdf
+                .options
+                .reject(Stage::Page, Location::Page(page_index), e)
+        })
+    }
+
+    fn read_page(&self, page_index: usize, cancel: &Cancellation) -> Result<Page> {
         cancel.check()?;
         if page_index >= self.count {
             return Err(Error::Bounds);

@@ -2,7 +2,7 @@
 use super::{Receiver, Reply, Sender, fresh};
 use hebi::{
     epub::{cfi::Index, chapter::Chapter, publication::Progression},
-    locator::{Anchor, Bias, Context, EpubPoint, Identity, Locator, PdfPoint, Resolution},
+    locator::{Anchor, Context, EpubPoint, Identity, Locator, PdfPoint, Resolution},
     pdf::{
         Bootstrap, Page,
         graphics::{
@@ -184,10 +184,14 @@ impl Book<'_> {
             let (mut body, hits) = match self.content.read(&job).ok()? {
                 Input::Epub(input) => {
                     self.mount = Some(Mount::Epub(input));
-                    let cfi = self.index()?;
-                    let byte = cfi.text().find(|c: char| !c.is_whitespace())?;
-                    let position = cfi.anchor(&cfi.point(byte, Bias::After)?, None)?;
-                    let chapter = self.chapter()?;
+                    let Root::Epub(book) = self.reader.root(&self.content, 0)? else {
+                        return None;
+                    };
+                    let Some(Mount::Epub(input)) = self.mount.as_ref() else {
+                        return None;
+                    };
+                    let chapter = self.reader.chapter(view, input, 0)?;
+                    let position = book.reading_start(chapter, job.cancellation()).ok()?;
                     let texts: Vec<_> = chapter
                         .texts
                         .iter()
@@ -466,12 +470,10 @@ pub(super) fn run(
     };
     let (epub, rtl, toc): (_, _, Vec<_>) = match root {
         Root::Epub(book) => {
-            let links: BTreeMap<_, _> = book
-                .toc(&cancel)
-                .ok()?
-                .into_iter()
-                .map(|link| (link.occurrence.0, link.label))
-                .collect();
+            let mut links = BTreeMap::new();
+            for link in book.toc(&cancel).ok()? {
+                links.entry(link.occurrence.0).or_insert(link.label);
+            }
             (
                 true,
                 book.progression() == Progression::Rtl,

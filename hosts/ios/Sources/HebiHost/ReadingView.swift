@@ -205,8 +205,23 @@ public final class ReadingView: NSObject, WKNavigationDelegate {
             window.endpoint = (point, bias) => ({ occurrence, resource, bias, unit: 'Utf16CodeUnit',
                                                  node_path: point.path, offset: point.offset });
             document.documentElement.style.setProperty('--hebi-font-size', (size / 16) + 'rem');
+            document.body.style.fontSize = 'var(--hebi-font-size)';
             document.body.getBoundingClientRect();
             await document.fonts.ready;
+            if (!texts.some(t => t.text.trim())) {
+                const images = Array.from(document.images);
+                const decoded = await Promise.allSettled(images.map(img => img.decode()));
+                if (!images.some((img, i) => {
+                    if (decoded[i].status !== 'fulfilled' || !img.naturalWidth || !img.naturalHeight) return false;
+                    if (getComputedStyle(img).visibility !== 'visible') return false;
+                    for (let node = img; node; node = node.parentElement) {
+                        if (getComputedStyle(node).opacity === '0') return false;
+                    }
+                    const r = img.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 &&
+                        r.left < innerWidth && r.top < innerHeight;
+                })) throw Error('no visible image');
+            }
             return true;
             """, arguments: ["occurrence": chapter.occurrence, "resource": chapter.resource,
                              "texts": texts, "size": fontSize], in: nil, contentWorld: .defaultClient)

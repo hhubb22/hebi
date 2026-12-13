@@ -1,0 +1,151 @@
+{
+  "commit": "025c9ec68a1e8e73187b1ec6fbdabaf5ff0b98ae",
+  "wasmSha256": "819b7f44a4278df79195f193d7c7b6fdeeaed18df2ac45235d4e8eab0c4c0774",
+  "host": "Linux x86_64, Node v24.22.2, web_reader, public",
+  "observations": {
+    "text": {
+      "sha256": "242a08213649712e9b240352fba7673be62e9f3532b9b9d92aa619268f403f9b",
+      "stage": "render",
+      "result": "xhtml",
+      "assets": 0
+    },
+    "stored-0816": {
+      "sha256": "8738cfe5f9dd541596c0af8248c8c38b8a8c2946cfa10431807e1b45a12e2af0",
+      "stage": "open",
+      "result": "rejected",
+      "error": "Epub(Unsupported)"
+    },
+    "deflate-0806": {
+      "sha256": "e2441da896f2d6d2f709d777c46414bc424747798f00e036daccfbecb45be229",
+      "stage": "render",
+      "result": "xhtml",
+      "assets": 0
+    },
+    "deflate-0816": {
+      "sha256": "cc9f9adccebfc2bba9c063c629ee519ce573d32c2023293e9ba8ca6469d62c87",
+      "stage": "open",
+      "result": "rejected",
+      "error": "Epub(Unsupported)"
+    },
+    "v2-attr": {
+      "sha256": "d1657d6515f0ead27ef4b4ad3b08ad29f5a4bb72e00e7ce301d4f9d5ba06f01c",
+      "stage": "open",
+      "result": "rejected",
+      "error": "Epub(InvalidPublication)"
+    },
+    "bad-link": {
+      "sha256": "565bf1407435143c5b377f7a99c4c21471818ae710e0b9fc3d387780cf5ab8a5",
+      "stage": "open",
+      "result": "rejected",
+      "error": "InvalidPublication"
+    },
+    "svg-wrapper": {
+      "sha256": "3423f07a80a22488186545206333dfa5dfea9333cdcbe4eb6a26e92be4962732",
+      "stage": "render",
+      "result": "rejected",
+      "error": "Chapter(Unavailable(MediaType(\"image/svg+xml\")))"
+    },
+    "img-text": {
+      "sha256": "df271f40190473e9eb3055f7f8eb9a75bda0f289a265b5634a2eec80ee875381",
+      "stage": "render",
+      "result": "xhtml",
+      "assets": 1
+    },
+    "img-only": {
+      "sha256": "e882f789c56276ff2cff59d30713747ab78abd45208a3c5a668769c490fbd8e9",
+      "stage": "render",
+      "result": "rejected",
+      "error": "empty chapter"
+    },
+    "padded-version": {
+      "sha256": "d8510ff1fc8e36c5530f1ac58c757aaadb10e4925dd231b8f7271f6ab72e0ee9",
+      "stage": "open",
+      "result": "rejected",
+      "error": "Epub(InvalidPublication)"
+    },
+    "missing-image": {
+      "sha256": "eaae7ffef364094456eafd3eebca07234cfcbe467ced7de74e38bb6ff12fa32f",
+      "stage": "render",
+      "result": "xhtml",
+      "assets": 0
+    },
+    "bad-crc": {
+      "sha256": "766e6478b2406d999cf310d3ac9d6e0daf2a148396c7974bc061040e99537f30",
+      "stage": "open",
+      "result": "rejected",
+      "error": "Epub(CorruptMember)"
+    },
+    "pdf17": {
+      "sha256": "94d2c097eda2fde157e672d081ecc476bb84adfb79004b97294b08e0a3694608",
+      "stage": "render",
+      "result": "pixels",
+      "page": 3
+    },
+    "pdf20": {
+      "sha256": "a6ecbfaded6fe8d6aac8a1cf47d311d383ed986893dfeb730bf79d1c678a410b",
+      "stage": "render",
+      "result": "pixels",
+      "page": 3
+    },
+    "pdf-nul": {
+      "sha256": "cb287562762cb9f7160a640cea83dccfa3e1351c1195481d02083b47aa77c5e7",
+      "stage": "open",
+      "result": "rejected",
+      "error": "Pdf(Invalid)"
+    },
+    "pdf-broken": {
+      "sha256": "93b8d0d7d2c8d8a8ddb11752fbb0c57669a49771405de1960a076494cabfffb8",
+      "stage": "open",
+      "result": "rejected",
+      "error": "Pdf(Invalid)"
+    },
+    "pdf-future": {
+      "sha256": "b45e446382b9c8d06571194858f847f021086fa06aa189d1fd1861eee98860d4",
+      "stage": "render",
+      "result": "pixels",
+      "page": 3
+    },
+    "epub2-minimal": {
+      "sha256": "e76e6fc329d53225fab98a59a314bcb15afadc2cb9649376cb2a0e8f74c43013",
+      "stage": "open",
+      "result": "rejected",
+      "error": "Epub(InvalidPublication)"
+    },
+    "epub2-ncx": {
+      "sha256": "5cd161e977872cb7d96d1a85995290b6faf09dc36985defb884b9f4dcf79c80a",
+      "stage": "open",
+      "result": "rejected",
+      "error": "Epub(InvalidPublication)"
+    },
+    "ncx-missing": {
+      "sha256": "a307b0d958d72a337ec8643de77bcd783baef93390a081cedfd245f97a7adb70",
+      "stage": "open",
+      "result": "rejected",
+      "error": "Epub(InvalidPublication)"
+    },
+    "backward": {
+      "sha256": "6635fae5c5860529c1b919008b7fe3bccc13066b3941d5cd60d1d7ca95d5b0af",
+      "stage": "open",
+      "result": "rejected",
+      "error": "Epub(InvalidPublication)"
+    },
+    "rtl": {
+      "sha256": "a8d4b9910cf68ef6161a6c4251da4e7a3162a3763116f49160b746c79b76835f",
+      "stage": "render",
+      "result": "xhtml",
+      "assets": 0
+    },
+    "offset": {
+      "sha256": "a5b92313770f16ba1db649ccdc97d42f7744659c691897538734eebdc1bc9e9a",
+      "stage": "render",
+      "result": "pixels",
+      "page": 4
+    },
+    "incremental": {
+      "sha256": "9b25d59d07034634a990e79db6ef82b9f86769d9b94d8d8635f20d06aaec9d18",
+      "stage": "render",
+      "result": "pixels",
+      "page": 4
+    }
+  }
+}

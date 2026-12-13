@@ -227,7 +227,7 @@ impl Budget {
 }
 
 // /Length, not a search for endstream, determines the end of binary data.
-fn payload(bytes: &[u8], len: usize) -> Result<&[u8]> {
+pub(super) fn payload(bytes: &[u8], len: usize) -> Result<(&[u8], &[u8])> {
     let (raw, rest) = bytes.split_at_checked(len).ok_or(Error::Bounds)?;
     let mut end = Cursor(rest);
     end.consume(b"\r");
@@ -240,11 +240,11 @@ fn payload(bytes: &[u8], len: usize) -> Result<&[u8]> {
     if end.0.is_empty() {
         return Err(Error::Limit);
     }
-    Ok(raw)
+    Ok((raw, end.0))
 }
 
 fn bootstrap_stream<'a>(
-    bytes: &'a [u8],
+    input: &mut Cursor<'a>,
     kind: &[u8],
     expected: Option<u32>,
     key: Option<&standard::FileKey>,
@@ -252,7 +252,6 @@ fn bootstrap_stream<'a>(
     budget: &mut Budget,
     cancel: &Cancellation,
 ) -> Result<(Dict<'a>, Vec<u8>)> {
-    let mut input = Cursor(bytes);
     let n = input.number()?;
     if expected.is_some_and(|id| n != u64::from(id)) || input.number()? != 0 {
         return Err(Error::Invalid);
@@ -265,7 +264,8 @@ fn bootstrap_stream<'a>(
     input.expect(b"stream")?;
     input.stream_eol()?;
     let len = budget.charge_input(dict.number(b"/Length")?)?;
-    let raw = payload(input.0, len)?;
+    let (raw, rest) = payload(input.0, len)?;
+    input.0 = rest;
     let clear = key.map(|k| k.decrypt(raw)).transpose()?;
     let decoded = filters::decode(
         &dict,
@@ -319,7 +319,7 @@ impl Bootstrap<'_> {
         range.end = size.min(range.end.saturating_add(lookahead));
         let bytes = self.source.read(range, cancel)?;
         cancel.check()?;
-        let raw = payload(&bytes, len)?;
+        let (raw, _) = payload(&bytes, len)?;
         let clear = self
             .security
             .key()?
@@ -391,13 +391,16 @@ impl Bootstrap<'_> {
 
     pub(super) fn xref_stream<'b>(
         &self,
-        bytes: &'b [u8],
+        input: &mut Cursor<'b>,
         section: &mut BTreeMap<u32, Entry>,
         budget: &mut usize,
         cancel: &Cancellation,
     ) -> Result<Dict<'b>> {
+        if !input.0.first().is_some_and(u8::is_ascii_digit) {
+            return Err(Error::Invalid);
+        }
         let (dict, decoded) = bootstrap_stream(
-            bytes,
+            input,
             b"/XRef",
             None,
             None,
@@ -555,7 +558,7 @@ impl Bootstrap<'_> {
             }
         }
         let (dict, _) = parse_objstm_header(&probe, id)?.ok_or(Error::Invalid)?;
-        let raw = payload(&probe[header_len..], len)?;
+        let (raw, _) = payload(&probe[header_len..], len)?;
         let clear = key.map(|k| k.decrypt(raw)).transpose()?;
         let before_decode = budget.decoded;
         let decoded = filters::decode(

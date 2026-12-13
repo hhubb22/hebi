@@ -168,10 +168,37 @@ fn check_parents(names: &BTreeMap<String, &str>) -> Result<()> {
     Ok(())
 }
 
+// Bits 1 and 2 tune Deflate only. Never mask off bit 4 before comparing
+// with the local header. The two observed exceptions are exact matches.
+fn flag_policy(
+    name: &str,
+    offset: u64,
+    method: u16,
+    flags: u16,
+    mode: Mode,
+) -> Result<Option<Cause>> {
+    let cause = match (method, flags) {
+        (0, f) if f & !0x0808 == 0 => return Ok(None),
+        (8, f) if f & !0x080e == 0 => return Ok(None),
+        (0, 0x0816) if name == "mimetype" => Cause::StoredFlags,
+        (8, 0x0816) if name != "mimetype" => Cause::DeflateFlags,
+        _ => return Err(Error::Unsupported),
+    };
+    match mode {
+        Mode::Strict => Err(Error::UnsupportedFlags {
+            offset,
+            method,
+            flags,
+        }),
+        Mode::Compatible => Ok(Some(cause)),
+    }
+}
+
 pub(super) fn read(
     source: &dyn ByteSource,
     limits: Limits,
     cancel: &Cancellation,
+    options: Options<'_>,
 ) -> Result<BTreeMap<String, Member>> {
     let Directory {
         range,
@@ -206,15 +233,14 @@ pub(super) fn read(
         }
         let flags = word(h, 8);
         let method = word(h, 10);
-        // Only Deflate tuning, the data descriptor and UTF-8 are supported.
-        if flags & !0x080e != 0 || !matches!(method, 0 | 8) {
-            return Err(Error::Unsupported);
-        }
         let name = std::str::from_utf8(take(&mut data, word(h, 28) as usize)?)
             .map_err(|_| Error::InvalidPath)?;
         let path = name.strip_suffix('/').unwrap_or(name);
         if names.insert(key(path)?, name).is_some() {
             return Err(Error::DuplicatePath);
+        }
+        if name == "mimetype" && word(h, 30) != 0 {
+            return Err(Error::InvalidContainer);
         }
         let mut extra = zip64(take(&mut data, word(h, 30) as usize)?)?;
         take(&mut data, word(h, 32) as usize)?;
@@ -222,6 +248,7 @@ pub(super) fn read(
         let size = extend(dword(h, 24), &mut extra)?;
         let compressed = extend(dword(h, 20), &mut extra)?;
         let offset = extend(dword(h, 42), &mut extra)?;
+        let recovery = flag_policy(name, offset, method, flags, options.mode)?;
         match word(h, 34) {
             0 => (),
             u16::MAX if dword(take(&mut extra, 4)?, 0) == 0 => (),
@@ -239,6 +266,7 @@ pub(super) fn read(
             compressed,
             crc: dword(h, 16),
             wide,
+            recovery,
             verified_payload: OnceLock::new(),
         };
         if by_offset.insert(offset, (name, member)).is_some() {
@@ -258,6 +286,31 @@ pub(super) fn read(
         end = offset;
         if !name.ends_with('/') {
             members.insert(name.to_owned(), member);
+        } else if let Some(cause) = member.recovery {
+            // Directories are never delivered, so verify this exception here.
+            // 03 00 is the entire empty, final fixed-Huffman Deflate block.
+            if member.compressed != 2 || member.crc != 0 || member.end != min.end + 2 {
+                return Err(Error::InvalidZip);
+            }
+            if member.compressed > limits.compressed_bytes {
+                return Err(Error::LimitExceeded);
+            }
+            if read_member(source, name, &member, cancel)?.1 != [3, 0] {
+                return Err(Error::CorruptMember);
+            }
+            cancel.check()?;
+            if let Some(log) = options.diagnostics {
+                log.record(
+                    Stage::Member,
+                    Location::ZipMember {
+                        offset,
+                        method: member.method,
+                        flags: member.flags,
+                    },
+                    cause,
+                    Outcome::Recovered,
+                );
+            }
         }
     }
     Ok(members)
