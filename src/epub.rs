@@ -2,7 +2,7 @@
 //! UTF-8 member names, never URLs or native filesystem paths.
 
 use crate::source::{ByteSource, Cancellation, ReadError, checked_range};
-use flate2::{Decompress, FlushDecompress, Status};
+use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus, inflate::stream::InflateState};
 use std::collections::BTreeMap;
 
 pub mod cfi;
@@ -132,30 +132,41 @@ impl<'a> Container<'a> {
 }
 
 fn inflate(data: &[u8], size: u64, cancel: &Cancellation) -> Result<Vec<u8>> {
-    let mut decoder = Decompress::new(false);
+    let mut state = InflateState::new_boxed(DataFormat::Raw);
     let mut output = Vec::new();
     let mut chunk = [0; 8192];
+    let mut total_in = 0;
+    let mut total_out = 0u64;
     loop {
         cancel.check()?;
-        let (start, before) = (decoder.total_in() as usize, decoder.total_out());
-        let status = decoder
-            .decompress(&data[start..], &mut chunk, FlushDecompress::None)
-            .map_err(|_| Error::CorruptMember)?;
-        if decoder.total_out() > size {
+        let result = miniz_oxide::inflate::stream::inflate(
+            &mut state,
+            &data[total_in..],
+            &mut chunk,
+            MZFlush::None,
+        );
+        let done = match result.status {
+            Ok(MZStatus::Ok) | Err(MZError::Buf) => false,
+            Ok(MZStatus::StreamEnd) => true,
+            Ok(MZStatus::NeedDict) | Err(_) => return Err(Error::CorruptMember),
+        };
+        total_in += result.bytes_consumed;
+        total_out += result.bytes_written as u64;
+        if total_out > size {
             return Err(Error::LimitExceeded);
         }
-        let count = (decoder.total_out() - before) as usize;
+        let count = result.bytes_written;
         output
             .try_reserve(count)
             .map_err(|_| Error::LimitExceeded)?;
         output.extend_from_slice(&chunk[..count]);
-        if status == Status::StreamEnd {
-            if decoder.total_in() != data.len() as u64 {
+        if done {
+            if total_in != data.len() {
                 return Err(Error::CorruptMember);
             }
             return Ok(output);
         }
-        if count == 0 && decoder.total_in() as usize == start {
+        if count == 0 && result.bytes_consumed == 0 {
             return Err(Error::CorruptMember);
         }
     }
