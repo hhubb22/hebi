@@ -4,16 +4,21 @@
 use hebi::{
     access::{AccessError, Grant, Operation, Policy, Provider, Reply},
     epub::{cfi::Index, chapter::Chapter, publication::Progression},
-    locator::{Anchor, Bias, Context, EpubPoint, Identity, Locator, Resolution, Unit},
+    locator::{Anchor, Bias, EpubPoint, Identity, Locator, Unit},
+    pdf::graphics::glyphs::TextLayer,
     session::{
         Event, InstanceId, Outcome, State,
         budget::{BudgetedSession, LeaseId, Reservation},
-        reading::{ChapterInput, Content, Document, Input, Navigate, Reader, Root, ViewId},
+        reading::{
+            ChapterInput, Content, Document, EpubRangeMatch, FrameGeometry, FrameOverlay, Input,
+            Navigate, Reader, Resume, ResumePolicy, Root, ViewId,
+        },
     },
-    sidecar::{Edit, FileStore, Geometry, ProgressWriter, SaveQueue, SaveState, Scope},
+    sidecar::{Edit, FileStore, ProgressWriter, SaveQueue, SaveState, Scope},
     source::{Cancellation, MemorySource},
 };
 use std::{
+    ops::Range,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -133,61 +138,41 @@ pub enum BookSelection {
     Pdf { start: u32, end: u32 },
 }
 
-struct Hits {
-    position: Anchor,
-    pdf: Option<pdf::Layer>,
-}
+struct IosOverlay;
 
-impl Geometry for Hits {
-    type Hit = Locator;
+impl FrameOverlay for IosOverlay {
     type Overlay = BookSelection;
+    type Pdf = pdf::Layer;
+    const EPUB_RANGE: EpubRangeMatch = EpubRangeMatch::BothEndpoints;
 
-    fn position(&self) -> Anchor {
-        self.position.clone()
+    fn text_layer(pdf: &Self::Pdf) -> &TextLayer {
+        &pdf.text
     }
 
-    fn select(&self, hit: Locator) -> Option<(Anchor, Option<Context>)> {
-        self.project(&hit.anchor)?;
-        Some((hit.anchor, hit.context))
+    fn epub(start: &EpubPoint, end: &EpubPoint) -> BookSelection {
+        let endpoint = |p: &EpubPoint| Endpoint {
+            path: p.node_path.clone(),
+            offset: p.offset,
+        };
+        BookSelection::Epub {
+            start: endpoint(start),
+            end: endpoint(end),
+        }
     }
 
-    fn project(&self, anchor: &Anchor) -> Option<BookSelection> {
-        match (&self.position, anchor) {
-            (
-                Anchor::Epub { start: here, .. },
-                Anchor::Epub {
-                    start,
-                    end: Some(end),
-                    ..
-                },
-            ) if [start, end]
-                .iter()
-                .all(|p| p.occurrence == here.occurrence && p.resource == here.resource) =>
-            {
-                let endpoint = |p: &EpubPoint| Endpoint {
-                    path: p.node_path.clone(),
-                    offset: p.offset,
-                };
-                Some(BookSelection::Epub {
-                    start: endpoint(start),
-                    end: endpoint(end),
-                })
-            }
-            (Anchor::Pdf { .. }, Anchor::Pdf { .. }) => {
-                let range = self.pdf.as_ref()?.text.range(anchor)?;
-                Some(BookSelection::Pdf {
-                    start: range.start as u32,
-                    end: range.end as u32,
-                })
-            }
-            _ => None,
+    fn pdf(range: Range<usize>) -> BookSelection {
+        BookSelection::Pdf {
+            start: range.start as u32,
+            end: range.end as u32,
         }
     }
 }
 
+type Hits = FrameGeometry<IosOverlay>;
+
 fn metadata(root: &Root<'_>, saved: Option<Locator>, identity: &Identity) -> Result<BookInfo> {
     let cancel = Cancellation::default();
-    let (rtl, toc, initial) = match root {
+    let (rtl, toc) = match root {
         Root::Epub(book) => {
             let links = book.toc(&cancel).map_err(failed)?;
             let toc = book
@@ -201,44 +186,22 @@ fn metadata(root: &Root<'_>, saved: Option<Locator>, identity: &Identity) -> Res
                         .unwrap_or_else(|| (i + 1).to_string())
                 })
                 .collect();
-            let mut initial = 0;
-            if let Some(p) = &saved {
-                let candidates = book.cfi_candidates(p, identity, &cancel).map_err(failed)?;
-                let Anchor::Epub { start, .. } = &p.anchor else {
-                    return Err(Invalid);
-                };
-                if !matches!(p.resolve(identity, &candidates), Resolution::Exact(_)) {
-                    return Err(Invalid);
-                }
-                initial = book
-                    .reading_order()
-                    .position(|item| item.id.0 == start.occurrence as usize)
-                    .ok_or(Invalid)?;
-            }
-            (book.progression() == Progression::Rtl, toc, initial)
+            (book.progression() == Progression::Rtl, toc)
         }
-        Root::Pdf(pages) => {
-            let mut initial = 0;
-            if let Some(p) = &saved {
-                let Anchor::Pdf { start, .. } = &p.anchor else {
-                    return Err(Invalid);
-                };
-                if &p.identity != identity {
-                    return Err(Invalid);
-                }
-                while pages.page(initial, &cancel).map_err(failed)?.reference != start.page {
-                    initial += 1;
-                    if initial >= pages.page_count() {
-                        return Err(Invalid);
-                    }
-                }
-            }
-            (
-                false,
-                (1..=pages.page_count()).map(|i| i.to_string()).collect(),
-                initial,
-            )
-        }
+        Root::Pdf(pages) => (
+            false,
+            (1..=pages.page_count()).map(|i| i.to_string()).collect(),
+        ),
+    };
+    let initial = match &saved {
+        Some(p) => match root
+            .resume(p, identity, ResumePolicy::StrictUncheckedEmpty, &cancel)
+            .map_err(failed)?
+        {
+            Resume::Index(index) => index,
+            Resume::MissingChapter | Resume::Unresolved => return Err(Invalid),
+        },
+        None => 0,
     };
     Ok(BookInfo {
         rtl,
@@ -334,14 +297,7 @@ impl Book<'_> {
                         .collect(),
                     mapper: include_str!("../../../examples/web/cfi-map.js").into(),
                 };
-                Ok((
-                    Some(mount),
-                    None,
-                    Hits {
-                        position,
-                        pdf: None,
-                    },
-                ))
+                Ok((Some(mount), None, Hits::new(position, None)))
             }
             Input::Pdf { pdf, page } => {
                 let (surface, hits) = pdf::render(pdf, page, layout, job.cancellation())?;
@@ -424,18 +380,9 @@ impl Book<'_> {
     }
 
     fn overlays(&mut self, token: u64) -> Result<Vec<BookSelection>> {
-        let mut marks = vec![];
-        for id in self.queue.note_ids() {
-            if let Some(p) = self
-                .reader
-                .project(self.view, &self.queue, id, self.clock.now())
-                && let Some(mark) =
-                    self.reader
-                        .overlay(self.view, &self.queue, &p, self.clock.now())
-            {
-                marks.push(mark.clone());
-            }
-        }
+        let marks = self
+            .reader
+            .overlays(self.view, &self.queue, || self.clock.now());
         self.shown(token)?;
         Ok(marks)
     }
@@ -476,7 +423,7 @@ impl Book<'_> {
         let hits = self.shown(token)?;
         let locator = match selection {
             BookSelection::Epub { start, end } => {
-                let Anchor::Epub { start: here, .. } = &hits.position else {
+                let Anchor::Epub { start: here, .. } = hits.anchor() else {
                     return Err(Invalid);
                 };
                 let start = start.bind(here, Bias::After);
@@ -486,8 +433,7 @@ impl Book<'_> {
                 index.locator(identity, anchor, false)
             }
             BookSelection::Pdf { start, end } => hits
-                .pdf
-                .as_ref()
+                .pdf()
                 .ok_or(Invalid)?
                 .text
                 .locator(identity, start as usize..end as usize),
@@ -726,7 +672,7 @@ impl ReadingSession {
 
     pub fn find_pdf(&self, token: u64, text: String) -> Option<BookSelection> {
         self.call(move |book| {
-            let pdf = book.shown(token)?.pdf.as_ref().ok_or(Invalid)?;
+            let pdf = book.shown(token)?.pdf().ok_or(Invalid)?;
             let range = pdf.text.search(&text).into_iter().next().ok_or(Invalid)?;
             Ok(BookSelection::Pdf {
                 start: range.start as u32,
@@ -738,7 +684,7 @@ impl ReadingSession {
 
     pub fn hit_pdf(&self, token: u64, x: f64, y: f64) -> Option<u32> {
         self.call(move |book| {
-            let pdf = book.shown(token)?.pdf.as_ref().ok_or(Invalid)?;
+            let pdf = book.shown(token)?.pdf().ok_or(Invalid)?;
             let point = pdf.viewport.to_user([x, y], [0, 0]);
             Ok(pdf.text.hit_test(point).ok_or(Invalid)? as u32)
         })

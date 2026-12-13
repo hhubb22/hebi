@@ -157,11 +157,5 @@ pub(super) fn render(
         },
         end: None,
     };
-    Ok((
-        surface,
-        Hits {
-            position,
-            pdf: Some(Layer { viewport, text }),
-        },
-    ))
+    Ok((surface, Hits::new(position, Some(Layer { viewport, text }))))
 }

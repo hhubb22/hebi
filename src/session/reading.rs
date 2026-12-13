@@ -13,16 +13,16 @@ use crate::{
         chapter::Chapter,
         publication::{OccurrenceId, Publication},
     },
-    locator::{Identity, Locator, Revision},
+    locator::{Anchor, Context, EpubPoint, Identity, Locator, Resolution, Revision, Unit},
     navigation::{FrameId, View},
-    pdf::{self, Bootstrap, Page, PageTree},
+    pdf::{self, Bootstrap, Page, PageTree, graphics::glyphs::TextLayer},
     sidecar::{
         self, Access, Change, Edit, Geometry, Progress, ProgressWriter, Projection, SaveQueue,
     },
     source::{ByteSource, Cancellation, ReadError},
 };
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, marker::PhantomData, ops::Range, sync::Arc};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -52,6 +52,154 @@ pub struct Document<'s> {
 pub enum Root<'a> {
     Epub(Publication<'a, 'a>),
     Pdf(PageTree<'a, 'a>),
+}
+
+/// Controls how [`Root::resume`] handles PDF page-read errors and empty PDFs.
+/// Toggle [`Self::StrictUncheckedEmpty`] to [`Self::Strict`] for bounds-checked empty PDFs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumePolicy {
+    Strict,
+    SkipPageErrors,
+    StrictUncheckedEmpty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resume {
+    Index(usize),
+    MissingChapter,
+    Unresolved,
+}
+
+impl Resume {
+    pub fn index(self) -> Option<usize> {
+        match self {
+            Self::Index(index) => Some(index),
+            Self::MissingChapter | Self::Unresolved => None,
+        }
+    }
+}
+
+impl Root<'_> {
+    /// Resolve a saved progress locator to a zero-based chapter or page index.
+    pub fn resume(
+        &self,
+        saved: &Locator,
+        identity: &Identity,
+        policy: ResumePolicy,
+        cancel: &Cancellation,
+    ) -> Result<Resume, Error> {
+        match (self, &saved.anchor) {
+            (Root::Epub(book), Anchor::Epub { start, .. }) => {
+                let candidates = book
+                    .cfi_candidates(saved, identity, cancel)
+                    .map_err(Error::Chapter)?;
+                if matches!(saved.resolve(identity, &candidates), Resolution::Exact(_)) {
+                    return Ok(book
+                        .reading_order()
+                        .position(|item| item.id.0 == start.occurrence as usize)
+                        .map_or(Resume::MissingChapter, Resume::Index));
+                }
+            }
+            (Root::Pdf(pages), Anchor::Pdf { start, .. }) if saved.identity == *identity => {
+                let count = pages.page_count();
+                if count == 0 && policy == ResumePolicy::StrictUncheckedEmpty {
+                    pages.page(0, cancel).map_err(Error::Pdf)?;
+                }
+                for index in 0..count {
+                    match pages.page(index, cancel) {
+                        Ok(page) if page.reference == start.page => {
+                            return Ok(Resume::Index(index));
+                        }
+                        Ok(_) => {}
+                        Err(_) if policy == ResumePolicy::SkipPageErrors => {}
+                        Err(e) => return Err(Error::Pdf(e)),
+                    }
+                }
+            }
+            _ => (),
+        }
+        Ok(Resume::Unresolved)
+    }
+}
+
+/// Controls whether [`FrameGeometry`] checks only `start` or both `start` and `end`.
+/// Toggle [`Self::StartOnly`] to [`Self::BothEndpoints`] for endpoint parity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EpubRangeMatch {
+    StartOnly,
+    BothEndpoints,
+}
+
+/// Host-specific overlay projection for [`FrameGeometry`].
+pub trait FrameOverlay {
+    type Overlay;
+    type Pdf;
+    const EPUB_RANGE: EpubRangeMatch;
+    fn text_layer(pdf: &Self::Pdf) -> &TextLayer;
+    fn epub(start: &EpubPoint, end: &EpubPoint) -> Self::Overlay;
+    fn pdf(range: Range<usize>) -> Self::Overlay;
+}
+
+/// Generic [`Geometry`] adapter binding a frame [`Anchor`] and optional PDF text layer.
+pub struct FrameGeometry<M: FrameOverlay> {
+    position: Anchor,
+    pdf: Option<M::Pdf>,
+    _overlay: PhantomData<fn() -> M>,
+}
+
+impl<M: FrameOverlay> FrameGeometry<M> {
+    pub fn new(position: Anchor, pdf: Option<M::Pdf>) -> Self {
+        Self {
+            position,
+            pdf,
+            _overlay: PhantomData,
+        }
+    }
+    pub fn anchor(&self) -> &Anchor {
+        &self.position
+    }
+    pub fn pdf(&self) -> Option<&M::Pdf> {
+        self.pdf.as_ref()
+    }
+}
+
+impl<M: FrameOverlay> Geometry for FrameGeometry<M> {
+    type Hit = Locator;
+    type Overlay = M::Overlay;
+
+    fn position(&self) -> Anchor {
+        self.position.clone()
+    }
+
+    fn select(&self, hit: Locator) -> Option<(Anchor, Option<Context>)> {
+        self.project(&hit.anchor)?;
+        Some((hit.anchor, hit.context))
+    }
+
+    fn project(&self, anchor: &Anchor) -> Option<M::Overlay> {
+        match (&self.position, anchor) {
+            (
+                Anchor::Epub { start: here, .. },
+                Anchor::Epub {
+                    start,
+                    end: Some(end),
+                    ..
+                },
+            ) if here.unit == Unit::Utf16CodeUnit => {
+                let on_frame =
+                    |p: &EpubPoint| p.occurrence == here.occurrence && p.resource == here.resource;
+                let matched = match M::EPUB_RANGE {
+                    EpubRangeMatch::StartOnly => on_frame(start),
+                    EpubRangeMatch::BothEndpoints => on_frame(start) && on_frame(end),
+                };
+                matched.then(|| M::epub(start, end))
+            }
+            (Anchor::Pdf { .. }, Anchor::Pdf { .. }) => {
+                Some(M::pdf(M::text_layer(self.pdf.as_ref()?).range(anchor)?))
+            }
+            _ => None,
+        }
+    }
 }
 
 pub struct Content<'a> {
@@ -711,6 +859,27 @@ impl<P, G: Geometry> Reader<P, G> {
     ) -> Option<&'a G::Overlay> {
         let (frame, _) = self.confirmed(id, queue, Operation::Read, now).ok()?;
         queue.overlay(frame, projection)
+    }
+
+    /// Project and validate every active note in `queue` onto the confirmed frame.
+    pub fn overlays(
+        &mut self,
+        id: ViewId,
+        queue: &SaveQueue,
+        mut now: impl FnMut() -> u64,
+    ) -> Vec<G::Overlay>
+    where
+        G::Overlay: Clone,
+    {
+        let mut marks = Vec::new();
+        for note_id in queue.note_ids() {
+            if let Some(projection) = self.project(id, queue, note_id, now())
+                && let Some(overlay) = self.overlay(id, queue, &projection, now())
+            {
+                marks.push(overlay.clone());
+            }
+        }
+        marks
     }
 }
 

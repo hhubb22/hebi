@@ -2,7 +2,7 @@
 use super::{Receiver, Reply, Sender, fresh};
 use hebi::{
     epub::{cfi::Index, chapter::Chapter, publication::Progression},
-    locator::{Anchor, Context, EpubPoint, Identity, Locator, PdfPoint, Resolution},
+    locator::{Anchor, EpubPoint, PdfPoint},
     pdf::{
         Bootstrap, Page,
         graphics::{
@@ -14,9 +14,12 @@ use hebi::{
     session::{
         Event, Outcome,
         budget::{BudgetedSession, Reservation},
-        reading::{ChapterInput, Content, Document, Input, Navigate, Reader, Root, ViewId},
+        reading::{
+            ChapterInput, Content, Document, EpubRangeMatch, FrameGeometry, FrameOverlay, Input,
+            Navigate, Reader, ResumePolicy, Root, ViewId,
+        },
     },
-    sidecar::{Access::Public, Edit, FileStore, Geometry, ProgressWriter, SaveState, Scope},
+    sidecar::{Access::Public, Edit, FileStore, ProgressWriter, SaveState, Scope},
     source::{Cancellation, MemorySource},
 };
 use serde::Deserialize;
@@ -67,64 +70,27 @@ fn reply(body: Value) -> Option<Reply> {
     (bytes.len() <= super::LIMIT).then_some(Reply { bytes, tile: None })
 }
 
-fn resume(root: &Root<'_>, saved: &Locator, identity: &Identity) -> Option<usize> {
-    let cancel = Cancellation::default();
-    match (root, &saved.anchor) {
-        (Root::Epub(book), Anchor::Epub { start, .. }) => {
-            let candidates = book.cfi_candidates(saved, identity, &cancel).ok()?;
-            if !matches!(saved.resolve(identity, &candidates), Resolution::Exact(_)) {
-                return None;
-            }
-            book.reading_order()
-                .position(|item| item.id.0 == start.occurrence as usize)
-        }
-        (Root::Pdf(tree), Anchor::Pdf { start, .. }) if saved.identity == *identity => {
-            (0..tree.page_count()).find(|&i| {
-                tree.page(i, &cancel)
-                    .is_ok_and(|p| p.reference == start.page)
-            })
-        }
-        _ => None,
-    }
-}
+struct DesktopOverlay;
 
-struct Hits {
-    position: Anchor,
-    pdf: Option<(TextLayer, Viewport)>,
-}
-
-impl Geometry for Hits {
-    type Hit = Locator;
+impl FrameOverlay for DesktopOverlay {
     type Overlay = Value;
+    type Pdf = (TextLayer, Viewport);
+    const EPUB_RANGE: EpubRangeMatch = EpubRangeMatch::StartOnly;
 
-    fn position(&self) -> Anchor {
-        self.position.clone()
+    fn text_layer(pdf: &Self::Pdf) -> &TextLayer {
+        &pdf.0
     }
 
-    fn select(&self, hit: Locator) -> Option<(Anchor, Option<Context>)> {
-        self.project(&hit.anchor)?;
-        Some((hit.anchor, hit.context))
+    fn epub(start: &EpubPoint, end: &EpubPoint) -> Value {
+        json!({"start":start,"end":end})
     }
 
-    fn project(&self, anchor: &Anchor) -> Option<Value> {
-        match (&self.position, anchor) {
-            (
-                Anchor::Epub { start: here, .. },
-                Anchor::Epub {
-                    start,
-                    end: Some(end),
-                    ..
-                },
-            ) if here.occurrence == start.occurrence && here.resource == start.resource => {
-                Some(json!({"start":start,"end":end}))
-            }
-            (Anchor::Pdf { .. }, Anchor::Pdf { .. }) => {
-                Some(json!(self.pdf.as_ref()?.0.range(anchor)?))
-            }
-            _ => None,
-        }
+    fn pdf(range: Range<usize>) -> Value {
+        json!(range)
     }
 }
+
+type Hits = FrameGeometry<DesktopOverlay>;
 
 const ROWS: u32 = 128;
 
@@ -204,13 +170,7 @@ impl Book<'_> {
                         .collect();
                     let body = json!({"assets":assets, "chapter":{"occurrence":chapter.occurrence.0,
                         "resource":chapter.path, "texts":texts}});
-                    (
-                        body,
-                        Hits {
-                            position,
-                            pdf: None,
-                        },
-                    )
+                    (body, Hits::new(position, None))
                 }
                 Input::Pdf { pdf, page } => {
                     let (body, hits, tiles) =
@@ -245,7 +205,7 @@ impl Book<'_> {
                 let cfi = self.index()?;
                 cfi.locator(identity, cfi.anchor(&start, Some(&end))?, true)?
             }
-            Selection::Pdf(range) => shown.geometry.pdf.as_ref()?.0.locator(identity, range)?,
+            Selection::Pdf(range) => shown.geometry.pdf()?.0.locator(identity, range)?,
         };
         let edit = Edit {
             operation_id: nonce.clone(),
@@ -273,14 +233,7 @@ impl Book<'_> {
     fn overlays(&mut self, saved: bool) -> Option<Reply> {
         // Reload the committed head, including notes saved by the other window.
         let queue = self.store.queue(Public).ok()?;
-        let mut marks = vec![];
-        for id in queue.note_ids() {
-            if let Some(p) = self.reader.project(self.view, &queue, id, 0)
-                && let Some(mark) = self.reader.overlay(self.view, &queue, &p, 0)
-            {
-                marks.push(mark.clone());
-            }
-        }
+        let marks = self.reader.overlays(self.view, &queue, || 0);
         reply(json!({"saved":saved,"marks":marks,"count":queue.note_ids().count()}))
     }
 
@@ -346,7 +299,7 @@ impl Book<'_> {
                 self.overlays(self.store.save_progress(Public, &progress).ok()?)
             }
             Command::Hit { point } if view.pending().is_none() => {
-                let (text, viewport) = view.hit_geometry()?.pdf.as_ref()?;
+                let (text, viewport) = view.hit_geometry()?.pdf()?;
                 let hit = text.hit_test(viewport.to_user(point, [0, 0]));
                 reply(json!({"hit":hit}))
             }
@@ -412,14 +365,7 @@ fn render_pdf(
         },
         end: None,
     };
-    Some((
-        body,
-        Hits {
-            position,
-            pdf: Some((text, viewport)),
-        },
-        tiles,
-    ))
+    Some((body, Hits::new(position, Some((text, viewport))), tiles))
 }
 
 pub(super) fn run(
@@ -452,7 +398,15 @@ pub(super) fn run(
     let root = reader.root(&content, 0)?;
     let saved = store.progress(Public).ok()?;
     let index = match &saved {
-        Some(locator) => resume(root, locator, reader.identity())?,
+        Some(locator) => root
+            .resume(
+                locator,
+                reader.identity(),
+                ResumePolicy::SkipPageErrors,
+                &cancel,
+            )
+            .ok()?
+            .index()?,
         None => 0,
     };
     let (epub, rtl, toc): (_, _, Vec<_>) = match root {
