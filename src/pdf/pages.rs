@@ -1,12 +1,13 @@
 //! Lazy, generation-checked navigation over the latest cross-reference map.
 use super::*;
+use std::cell::RefCell;
 
 pub type ObjectRef = (u32, u16);
 const MAX_DEPTH: usize = 64;
 
 /// Page metadata in default user space. Resources retain their PDF dictionary
 /// syntax so nested assets can be fetched independently of navigation.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Page {
     pub reference: ObjectRef,
     pub media_box: [f64; 4],
@@ -22,6 +23,72 @@ pub struct PageTree<'pdf, 'src> {
     root: ObjectRef,
     version: (u8, u8),
     count: usize,
+    cache: RefCell<PageTreeCache>,
+}
+
+#[derive(Default)]
+struct PageTreeCache {
+    nodes: BTreeMap<ObjectRef, CachedNode>,
+    pages: BTreeMap<usize, Page>,
+}
+
+enum KidsState {
+    Raw(Option<Vec<u8>>),
+    Parsed(Vec<ObjectRef>),
+}
+
+#[derive(Clone)]
+enum ChildKind {
+    Pages,
+    Page {
+        attrs: Attributes,
+        unit: Option<Vec<u8>>,
+    },
+}
+
+#[derive(Clone)]
+struct ChildSummary {
+    id: ObjectRef,
+    kind: ChildKind,
+    /// Cumulative page count across this parent's scanned children through this child.
+    end: usize,
+}
+
+struct CachedNode {
+    count: usize,
+    attrs: Attributes,
+    kids: KidsState,
+    scanned: Vec<ChildSummary>,
+    seen_kids: BTreeSet<ObjectRef>,
+}
+
+impl CachedNode {
+    fn new(count: usize, dict: &Dict<'_>) -> Self {
+        let raw_kids = dict
+            .get(b"/Kids")
+            .filter(|&v| v != b"null")
+            .map(<[u8]>::to_vec);
+        Self {
+            count,
+            attrs: Attributes::from_dict(dict),
+            kids: KidsState::Raw(raw_kids),
+            scanned: Vec::new(),
+            seen_kids: BTreeSet::new(),
+        }
+    }
+}
+
+fn parse_kids(bytes: &[u8]) -> Result<Vec<ObjectRef>> {
+    let mut children = Cursor(bytes);
+    children.expect(b"[")?;
+    let mut kids = Vec::new();
+    loop {
+        children.skip();
+        if children.consume(b"]") {
+            return Ok(kids);
+        }
+        kids.push(reference(&mut children)?);
+    }
 }
 
 pub(super) fn reference(input: &mut Cursor<'_>) -> Result<ObjectRef> {
@@ -201,16 +268,20 @@ impl<'src> Bootstrap<'src> {
         if required(&node, b"/Type")? != b"/Pages" || node.get(b"/Parent").is_some() {
             return Err(Error::Invalid);
         }
+        let count = self.count(&node, cancel)?;
+        let mut cache = PageTreeCache::default();
+        cache.nodes.insert(root, CachedNode::new(count, &node));
         Ok(PageTree {
             pdf: self,
             root,
             version,
-            count: self.count(&node, cancel)?,
+            count,
+            cache: RefCell::new(cache),
         })
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Attributes {
     media: Option<Vec<u8>>,
     crop: Option<Vec<u8>>,
@@ -219,16 +290,33 @@ struct Attributes {
 }
 
 impl Attributes {
-    fn overlay(&mut self, node: &Dict<'_>) {
+    fn from_dict(node: &Dict<'_>) -> Self {
+        let mut attrs = Self::default();
         for (key, field) in [
-            (b"/MediaBox".as_slice(), &mut self.media),
-            (b"/CropBox", &mut self.crop),
-            (b"/Rotate", &mut self.rotation),
-            (b"/Resources", &mut self.resources),
+            (b"/MediaBox".as_slice(), &mut attrs.media),
+            (b"/CropBox", &mut attrs.crop),
+            (b"/Rotate", &mut attrs.rotation),
+            (b"/Resources", &mut attrs.resources),
         ] {
             if let Some(value) = node.get(key).filter(|v| *v != b"null") {
                 *field = Some(value.to_vec());
             }
+        }
+        attrs
+    }
+
+    fn overlay_attrs(&mut self, local: &Self) {
+        if let Some(value) = &local.media {
+            self.media = Some(value.clone());
+        }
+        if let Some(value) = &local.crop {
+            self.crop = Some(value.clone());
+        }
+        if let Some(value) = &local.rotation {
+            self.rotation = Some(value.clone());
+        }
+        if let Some(value) = &local.resources {
+            self.resources = Some(value.clone());
         }
     }
 }
@@ -243,67 +331,186 @@ impl PageTree<'_, '_> {
 
     /// Select a zero-based page by skipping preceding subtrees using /Count.
     /// Only selected ancestors contribute inheritable attributes.
-    pub fn page(&self, mut index: usize, cancel: &Cancellation) -> Result<Page> {
+    pub fn page(&self, page_index: usize, cancel: &Cancellation) -> Result<Page> {
         cancel.check()?;
-        if index >= self.count {
+        if page_index >= self.count {
             return Err(Error::Bounds);
         }
+        let cached = self.cache.borrow().pages.get(&page_index).cloned();
+        if let Some(page) = cached {
+            return Ok(page);
+        }
+
+        let mut index = page_index;
         let mut current = self.root;
-        let mut bytes = self.pdf.object(current, cancel)?;
-        let mut visited = BTreeSet::from([current]);
+        let mut ancestors = vec![current];
+        let mut visited_count = 1usize;
         let mut attributes = Attributes::default();
-        let mut remaining = self.count;
+
         'path: for _ in 0..MAX_DEPTH {
-            let node = Cursor(&bytes).dict()?;
-            attributes.overlay(&node);
-            let kids = self.pdf.resolve(required(&node, b"/Kids")?, cancel)?;
-            let mut children = Cursor(&kids);
-            children.expect(b"[")?;
-            loop {
-                children.skip();
-                if children.consume(b"]") {
-                    return Err(Error::Invalid);
-                }
-                let id = reference(&mut children)?;
-                if !visited.insert(id) {
-                    return Err(Error::Cycle);
-                }
-                if visited.len() > self.pdf.limits.entries {
-                    return Err(Error::Limit);
-                }
-                let child = self.pdf.object(id, cancel)?;
-                let dict = Cursor(&child).dict()?;
-                if reference(&mut Cursor(required(&dict, b"/Parent")?))? != current {
-                    return Err(Error::Invalid);
-                }
-                let branch = match required(&dict, b"/Type")? {
-                    b"/Pages" => true,
-                    b"/Page" => false,
-                    _ => return Err(Error::Invalid),
+            let (node_count, local_attrs, raw_kids) = {
+                let cache = self.cache.borrow();
+                let node = cache.nodes.get(&current).ok_or(Error::Invalid)?;
+                let raw = match &node.kids {
+                    KidsState::Raw(raw) => Some(raw.clone()),
+                    KidsState::Parsed(_) => None,
                 };
-                let count = if branch {
-                    self.pdf.count(&dict, cancel)?
+                (node.count, node.attrs.clone(), raw)
+            };
+            attributes.overlay_attrs(&local_attrs);
+
+            if let Some(raw) = raw_kids {
+                let raw = raw.ok_or(Error::Invalid)?;
+                let resolved = self.pdf.resolve(&raw, cancel)?;
+                let parsed = parse_kids(&resolved)?;
+                let mut cache = self.cache.borrow_mut();
+                if let Some(node) = cache.nodes.get_mut(&current) {
+                    node.kids = KidsState::Parsed(parsed);
+                }
+            }
+
+            let hit = {
+                let cache = self.cache.borrow();
+                let node = cache.nodes.get(&current).ok_or(Error::Invalid)?;
+                let pos = node.scanned.partition_point(|child| child.end <= index);
+                if let Some(child) = node.scanned.get(pos) {
+                    let start = pos.checked_sub(1).map_or(0, |i| node.scanned[i].end);
+                    Ok((pos, start, child.clone()))
                 } else {
-                    1
-                };
-                if count > remaining {
-                    return Err(Error::Invalid);
+                    let prefix_sum = node.scanned.last().map_or(0, |c| c.end);
+                    Err((node.scanned.len(), prefix_sum))
                 }
-                if index >= count {
-                    index -= count;
-                    remaining -= count;
-                    continue;
+            };
+
+            match hit {
+                Ok((pos, start, child)) => {
+                    if ancestors.contains(&child.id) {
+                        return Err(Error::Cycle);
+                    }
+                    visited_count = visited_count.checked_add(pos + 1).ok_or(Error::Limit)?;
+                    if visited_count > self.pdf.limits.entries {
+                        return Err(Error::Limit);
+                    }
+                    index -= start;
+                    match child.kind {
+                        ChildKind::Pages => {
+                            ancestors.push(child.id);
+                            current = child.id;
+                            continue 'path;
+                        }
+                        ChildKind::Page { attrs, unit } => {
+                            attributes.overlay_attrs(&attrs);
+                            let page = self.leaf(
+                                child.id,
+                                attributes,
+                                unit.as_deref().unwrap_or(b"null"),
+                                cancel,
+                            )?;
+                            self.cache
+                                .borrow_mut()
+                                .pages
+                                .insert(page_index, page.clone());
+                            return Ok(page);
+                        }
+                    }
                 }
-                if branch {
-                    remaining = count;
-                    current = id;
-                    bytes = child;
-                    continue 'path;
+                Err((mut next_idx, mut prefix_sum)) => {
+                    visited_count = visited_count.checked_add(next_idx).ok_or(Error::Limit)?;
+                    loop {
+                        let (id, duplicate) = {
+                            let cache = self.cache.borrow();
+                            let node = cache.nodes.get(&current).ok_or(Error::Invalid)?;
+                            let KidsState::Parsed(kids) = &node.kids else {
+                                return Err(Error::Invalid);
+                            };
+                            let Some(&id) = kids.get(next_idx) else {
+                                return Err(Error::Invalid);
+                            };
+                            (id, node.seen_kids.contains(&id))
+                        };
+                        if duplicate || ancestors.contains(&id) {
+                            return Err(Error::Cycle);
+                        }
+                        visited_count = visited_count.checked_add(1).ok_or(Error::Limit)?;
+                        if visited_count > self.pdf.limits.entries {
+                            return Err(Error::Limit);
+                        }
+                        let child_bytes = self.pdf.object(id, cancel)?;
+                        let dict = Cursor(&child_bytes).dict()?;
+                        if reference(&mut Cursor(required(&dict, b"/Parent")?))? != current {
+                            return Err(Error::Invalid);
+                        }
+                        let branch = match required(&dict, b"/Type")? {
+                            b"/Pages" => true,
+                            b"/Page" => false,
+                            _ => return Err(Error::Invalid),
+                        };
+                        let count = if branch {
+                            self.pdf.count(&dict, cancel)?
+                        } else {
+                            1
+                        };
+                        let end = prefix_sum.checked_add(count).ok_or(Error::Invalid)?;
+                        if end > node_count {
+                            return Err(Error::Invalid);
+                        }
+                        let (kind, branch_node) = if branch {
+                            (ChildKind::Pages, Some(CachedNode::new(count, &dict)))
+                        } else {
+                            // Unlike the page boxes and resources, /UserUnit is not inherited.
+                            let unit = dict.get(b"/UserUnit").map(<[u8]>::to_vec);
+                            (
+                                ChildKind::Page {
+                                    attrs: Attributes::from_dict(&dict),
+                                    unit,
+                                },
+                                None,
+                            )
+                        };
+                        let start = prefix_sum;
+                        prefix_sum = end;
+                        next_idx += 1;
+                        let selected = if index < end {
+                            Some(kind.clone())
+                        } else {
+                            None
+                        };
+                        {
+                            let mut cache = self.cache.borrow_mut();
+                            if let Some(branch_node) = branch_node {
+                                cache.nodes.entry(id).or_insert(branch_node);
+                            }
+                            let node = cache.nodes.get_mut(&current).ok_or(Error::Invalid)?;
+                            node.seen_kids.insert(id);
+                            node.scanned.push(ChildSummary { id, kind, end });
+                        }
+                        let Some(selected) = selected else {
+                            continue;
+                        };
+                        index -= start;
+                        match selected {
+                            ChildKind::Pages => {
+                                ancestors.push(id);
+                                current = id;
+                                continue 'path;
+                            }
+                            ChildKind::Page { attrs, unit } => {
+                                attributes.overlay_attrs(&attrs);
+                                let page = self.leaf(
+                                    id,
+                                    attributes,
+                                    unit.as_deref().unwrap_or(b"null"),
+                                    cancel,
+                                )?;
+                                self.cache
+                                    .borrow_mut()
+                                    .pages
+                                    .insert(page_index, page.clone());
+                                return Ok(page);
+                            }
+                        }
+                    }
                 }
-                attributes.overlay(&dict);
-                // Unlike the page boxes and resources, /UserUnit is not inherited.
-                let unit = dict.get(b"/UserUnit").unwrap_or(b"null");
-                return self.leaf(id, attributes, unit, cancel);
             }
         }
         Err(Error::Limit)

@@ -221,3 +221,151 @@ fn incremental_catalog_overrides_earlier_version() {
     assert_eq!(tree.effective_version(), (2, 0));
     assert_eq!(tree.page(0, &c).unwrap().reference, (3, 0));
 }
+
+struct CountingSource {
+    inner: MemorySource,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl CountingSource {
+    fn new(inner: MemorySource) -> Self {
+        Self {
+            inner,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn reset(&self) {
+        self.reads.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl hebi::source::ByteSource for CountingSource {
+    fn size(&self) -> u64 {
+        self.inner.size()
+    }
+
+    fn read(
+        &self,
+        range: std::ops::Range<u64>,
+        cancel: &Cancellation,
+    ) -> Result<Vec<u8>, ReadError> {
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.read(range, cancel)
+    }
+}
+
+fn flat_tree_source(pages: usize) -> CountingSource {
+    let kids = (0..pages)
+        .map(|i| format!("{} 0 R", i + 3))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects = Vec::with_capacity(pages + 2);
+    objects.push("<</Type/Catalog/Pages 2 0 R>>".to_owned());
+    objects.push(format!(
+        "<</Type/Pages/Count {pages}/Kids[{kids}]/MediaBox[0 0 612 792]/Resources<<>>>>"
+    ));
+    for _ in 0..pages {
+        objects.push(CHILD.to_owned());
+    }
+    let refs = objects.iter().map(String::as_str).collect::<Vec<_>>();
+    CountingSource::new(document(&refs))
+}
+
+#[test]
+fn flat_page_walk_reads_each_page_at_most_once_and_caches_repeats() {
+    let cancel = Cancellation::default();
+    let pages = 50;
+    let source = flat_tree_source(pages);
+    let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+    let tree = pdf.page_tree(&cancel).unwrap();
+    source.reset();
+
+    for i in 0..pages {
+        let page = tree.page(i, &cancel).unwrap();
+        assert_eq!(page.reference, ((i + 3) as u32, 0));
+    }
+    // Root /Pages is retained from page_tree(), so walking all P pages reads
+    // each /Page object exactly once instead of O(P^2) times.
+    assert_eq!(source.reads(), pages);
+
+    source.reset();
+    for i in 0..pages {
+        let page = tree.page(i, &cancel).unwrap();
+        assert_eq!(page.reference, ((i + 3) as u32, 0));
+    }
+    assert_eq!(source.reads(), 0);
+
+    cancel.cancel();
+    assert_eq!(
+        tree.page(0, &cancel),
+        Err(Error::Read(ReadError::Cancelled))
+    );
+    assert_eq!(source.reads(), 0);
+}
+
+#[test]
+fn reverse_walk_and_zero_count_branches_use_cached_prefix_sums() {
+    let cancel = Cancellation::default();
+    let source = CountingSource::new(document(&[
+        CATALOG,
+        "<</Type/Pages/Count 2/Kids[3 0 R 4 0 R 5 0 R 6 0 R]/MediaBox[0 0 20 10]/Resources<<>>>>",
+        "<</Type/Pages/Parent 2 0 R/Count 0/Kids[2 0 R]>>",
+        "<</Type/Page/Parent 2 0 R/Rotate 90>>",
+        "<</Type/Pages/Parent 2 0 R/Count 0/Kids[2 0 R]>>",
+        "<</Type/Page/Parent 2 0 R/Rotate 180>>",
+    ]));
+    let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+    let tree = pdf.page_tree(&cancel).unwrap();
+    source.reset();
+
+    // Jumping to page 1 scans all 4 root kids once without expanding the cyclic /Count 0 branches.
+    let second = tree.page(1, &cancel).unwrap();
+    assert_eq!(second.reference, (6, 0));
+    assert_eq!(second.rotation, 180);
+    assert_eq!(source.reads(), 4);
+
+    // Visiting page 0 uses cached prefix sums and cached leaf attributes with zero source reads.
+    source.reset();
+    let first = tree.page(0, &cancel).unwrap();
+    assert_eq!(first.reference, (4, 0));
+    assert_eq!(first.rotation, 90);
+    assert_eq!(source.reads(), 0);
+}
+
+#[test]
+fn duplicate_kid_cycle_and_entries_limit_are_preserved_with_cache() {
+    let cancel = Cancellation::default();
+    let dup_source = document(&[
+        CATALOG,
+        "<</Type/Pages/Count 2/Kids[3 0 R 3 0 R]/MediaBox[0 0 20 10]/Resources<<>>>>",
+        CHILD,
+    ]);
+    let dup_pdf = Bootstrap::open(&dup_source, &cancel, Limits::default()).unwrap();
+    let dup_tree = dup_pdf.page_tree(&cancel).unwrap();
+    assert_eq!(dup_tree.page(0, &cancel).unwrap().reference, (3, 0));
+    assert_eq!(dup_tree.page(1, &cancel), Err(Error::Cycle));
+
+    let over_limit_source = document(&[
+        CATALOG,
+        "<</Type/Pages/Count 2/Kids[3 0 R]/MediaBox[0 0 20 10]/Resources<<>>>>",
+        "<</Type/Pages/Parent 2 0 R/Count 6/Kids[4 0 R]>>",
+        "<</Type/Page/Parent 3 0 R>>",
+    ]);
+    let limited_pdf = Bootstrap::open(
+        &over_limit_source,
+        &cancel,
+        Limits {
+            entries: 5,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let limited_tree = limited_pdf.page_tree(&cancel).unwrap();
+    assert_eq!(limited_tree.page(0, &cancel), Err(Error::Limit));
+}
