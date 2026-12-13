@@ -73,7 +73,7 @@ pub(super) fn expand(
         tasks: Vec::new(),
     };
     let mut stack = Vec::new();
-    for task in list.0 {
+    for task in list.tasks {
         cancel.check()?;
         match &task.operation {
             // Within a text object q/Q also save both matrices (ISO 32000-2,
@@ -107,7 +107,7 @@ pub(super) fn expand(
     }
     cancel.check()?;
     Ok((
-        DisplayList(layout.tasks),
+        DisplayList::new(layout.tasks),
         TextLayer {
             page,
             glyphs: layout.glyphs,

@@ -479,3 +479,232 @@ fn utf8_real_marked_text_image_then_two_forms_with_clipped_paths() {
     assert_eq!(pixel(&image, 300, 400), BLUE);
     assert_eq!(pixel(&image, 560, 400), WHITE);
 }
+
+fn render_tiled(
+    prepared: &hebi::pdf::graphics::PreparedPage,
+    view: &Viewport,
+    format: Format,
+    tile_w: u32,
+    tile_h: u32,
+) -> Vec<u8> {
+    let cancel = Cancellation::default();
+    let width = view.size()[0].ceil() as u32;
+    let height = view.size()[1].ceil() as u32;
+    let bpp = match format {
+        Format::Rgba8 => 4,
+        Format::Gray8 => 1,
+    };
+    let mut out = vec![255u8; width as usize * height as usize * bpp];
+    let mut y = 0;
+    while y < height {
+        let h = tile_h.min(height - y);
+        let mut x = 0;
+        while x < width {
+            let w = tile_w.min(width - x);
+            let layout = Layout {
+                width: w,
+                height: h,
+                stride: w as usize * bpp,
+                format,
+            };
+            let mut surface = Surface::new(layout, vec![255; layout.byte_len().unwrap()].into())
+                .unwrap()
+                .with_origin([x, y]);
+            prepared.render(&mut surface, view, &cancel).unwrap();
+            let src = surface.bytes();
+            for row in 0..h as usize {
+                let dst_off = ((y as usize + row) * width as usize + x as usize) * bpp;
+                let src_off = row * layout.stride;
+                out[dst_off..dst_off + w as usize * bpp]
+                    .copy_from_slice(&src[src_off..src_off + w as usize * bpp]);
+            }
+            x += w;
+        }
+        y += h;
+    }
+    out
+}
+
+#[test]
+fn tiled_and_strip_culling_matches_single_pass_across_geometry_images_and_clips() {
+    // 300x600 page at scale 1.0 => 300x600 px, spanning multiple 256-row,
+    // 128-row, and 2D 96x96 tiles.
+    let img_data = "\x10\x40\x70\x60\x20\x75\x30\x50\x55\x7a\x65\x15"; // 2x2 RGB
+    let content = concat!(
+        // Curved fill near top of page (y=520..580 in PDF user space -> top rows).
+        "0.8 0.2 0.1 rg 20 530 m 80 595 160 510 240 570 c 210 520 90 500 20 530 c f\n",
+        // Sharp miter stroke near the 10x bevel limit crossing strip boundary (y ~ 344).
+        "10 w 0.1 0.3 0.9 RG 40 340 m 260 350 l 40 356 l S\n",
+        // Dashed hairline with non-uniform CTM crossing another strip boundary.
+        "q 2 0 0 1 10 200 cm 0 w [6 3] 1 d 0.2 0.7 0.2 RG 0 10 m 120 18 l 10 24 l S Q\n",
+        // Image XObject placed in the middle-bottom region.
+        "q 90 0 0 70 150 180 cm /Im1 Do Q\n",
+        // Nested off-tile clip: outer clip in bottom band, inner clip inside it,
+        // fill + stroke + image inside, then Q restores unclipped state for a top fill.
+        "q 10 20 80 60 re W n ",
+        "  q 20 30 40 30 re W* n ",
+        "    0.9 0.1 0.8 rg 0 0 300 600 re f ",
+        "    4 w 0.2 0.2 0.2 RG 15 25 m 75 75 l S ",
+        "    q 50 0 0 50 15 25 cm /Im1 Do Q ",
+        "  Q ",
+        "  0.3 0.6 0.9 rg 55 25 25 45 re f ",
+        "Q\n",
+        // Final page clip restricted to bottom-left corner so we also test that
+        // annotation overlay (overlay_start) resets an Empty clip state.
+        "0 0 20 20 re W n 0.4 0.4 0.4 rg 0 0 300 600 re f\n",
+    );
+    let source = document(&[
+        CATALOG,
+        "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 300 600]/Resources<</XObject<</Im1 5 0 R>>>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Annots[6 0 R]>>",
+        &stream("", content),
+        &stream(
+            "/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8",
+            img_data,
+        ),
+        "<</Type/Annot/Subtype/Highlight/Rect[180 480 260 520]/AP<</N 7 0 R>>>>",
+        &stream("/Subtype/Form/BBox[0 0 10 10]", "1 0.9 0 rg 0 0 10 10 re f"),
+    ]);
+    let cancel = Cancellation::default();
+    let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+    let base_page = pdf.page_tree(&cancel).unwrap().page(0, &cancel).unwrap();
+    let list = pdf.display_list(&base_page, &cancel).unwrap();
+    let prepared = pdf.prepare_page(&base_page, list, &cancel).unwrap();
+
+    for rotation in [0, 90, 180, 270] {
+        let mut page = base_page.clone();
+        page.rotation = rotation;
+        let view = Viewport::new(&page, 1.0, 1.0).unwrap();
+        let w = view.size()[0] as u32;
+        let h = view.size()[1] as u32;
+        for format in [Format::Rgba8, Format::Gray8] {
+            let full = render_tiled(&prepared, &view, format, w, h);
+            let strip_256 = render_tiled(&prepared, &view, format, w, 256);
+            let strip_128 = render_tiled(&prepared, &view, format, w, 128);
+            let tiles_2d = render_tiled(&prepared, &view, format, 96, 96);
+            assert_eq!(
+                full, strip_256,
+                "256-row mismatch rot={rotation} {format:?}"
+            );
+            assert_eq!(
+                full, strip_128,
+                "128-row mismatch rot={rotation} {format:?}"
+            );
+            assert_eq!(full, tiles_2d, "2D tile mismatch rot={rotation} {format:?}");
+        }
+    }
+}
+
+#[test]
+fn off_tile_culling_preserves_mask_budget_and_invalid_path_errors() {
+    let cancel = Cancellation::default();
+    // 1) Out-of-bounds (> u32::MAX) off-tile path must still return InvalidPath.
+    let (page, list) = program("10000000000 10000000000 10 10 re f", "").unwrap();
+    let view = Viewport::new(&page, 1.0, 1.0).unwrap();
+    let layout = Layout {
+        width: 16,
+        height: 16,
+        stride: 16 * 4,
+        format: Format::Rgba8,
+    };
+    let mut surface = Surface::new(layout, vec![255; layout.byte_len().unwrap()].into()).unwrap();
+    assert_eq!(
+        list.render_paths(&mut surface, &view, &cancel),
+        Err(raster::Error::InvalidPath)
+    );
+
+    // 2) Off-tile clips must still charge mask_budget and fail with LimitExceeded.
+    // 1024x1024 Gray8 mask = 1 MiB; 17 clips exceed the 16 MiB mask_budget.
+    let clips = "q 5000 5000 10 10 re W n Q ".repeat(17);
+    let (page, list) = interpret(&document(&[
+        CATALOG,
+        "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 1024 1024]/Resources<<>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+        &stream("", &clips),
+    ]))
+    .unwrap();
+    let view = Viewport::new(&page, 1.0, 1.0).unwrap();
+    let layout = Layout {
+        width: 1024,
+        height: 1024,
+        stride: 1024,
+        format: Format::Gray8,
+    };
+    let mut surface = Surface::new(layout, vec![255; layout.byte_len().unwrap()].into()).unwrap();
+    assert_eq!(
+        list.render_paths(&mut surface, &view, &cancel),
+        Err(raster::Error::LimitExceeded)
+    );
+}
+
+#[test]
+fn strip_culling_keeps_15_strips_of_2000_paths_well_below_2x_single_pass() {
+    // 702x936 pt at scale 2.0 => 1404x1872 px (15 strips of 128 rows).
+    let mut content = String::with_capacity(200_000);
+    for i in 0..2000usize {
+        let col = (i % 20) as f64;
+        let row = (i / 20) as f64;
+        let x = 10.0 + col * 34.0;
+        let y = 10.0 + row * 9.16;
+        if i % 2 == 0 {
+            content.push_str(&format!(
+                "0.2 0.4 0.8 rg {x:.2} {y:.2} m {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c f\n",
+                x + 10.0, y + 8.0, x + 20.0, y - 4.0, x + 28.0, y + 4.0,
+                x + 22.0, y + 10.0, x + 8.0, y + 9.0, x, y
+            ));
+        } else {
+            content.push_str(&format!(
+                "1.5 w 0.8 0.3 0.2 RG {x:.2} {y:.2} m {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c S\n",
+                x + 8.0,
+                y + 10.0,
+                x + 20.0,
+                y - 4.0,
+                x + 28.0,
+                y + 6.0
+            ));
+        }
+    }
+    let source = document(&[
+        CATALOG,
+        "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 702 936]/Resources<<>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+        &stream("", &content),
+    ]);
+    let cancel = Cancellation::default();
+    let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+    let page = pdf.page_tree(&cancel).unwrap().page(0, &cancel).unwrap();
+    let list = pdf.display_list(&page, &cancel).unwrap();
+    let prepared = pdf.prepare_page(&page, list, &cancel).unwrap();
+    let view = Viewport::new(&page, 2.0, 1.0).unwrap();
+    let w = view.size()[0] as u32;
+    let h = view.size()[1] as u32;
+    assert_eq!((w, h), (1404, 1872));
+    assert_eq!(h.div_ceil(128), 15);
+
+    // Warmup and verify byte-for-byte equivalence.
+    let full_buf = render_tiled(&prepared, &view, Format::Rgba8, w, h);
+    let strip_buf = render_tiled(&prepared, &view, Format::Rgba8, w, 128);
+    assert_eq!(full_buf.len(), 10_513_152);
+    assert_eq!(full_buf, strip_buf);
+
+    let mut full_times = [std::time::Duration::ZERO; 3];
+    let mut strip_times = [std::time::Duration::ZERO; 3];
+    for i in 0..3 {
+        let t0 = std::time::Instant::now();
+        let _ = render_tiled(&prepared, &view, Format::Rgba8, w, h);
+        full_times[i] = t0.elapsed();
+
+        let t1 = std::time::Instant::now();
+        let _ = render_tiled(&prepared, &view, Format::Rgba8, w, 128);
+        strip_times[i] = t1.elapsed();
+    }
+    full_times.sort();
+    strip_times.sort();
+    let full_ms = full_times[1].as_secs_f64() * 1000.0;
+    let strip_ms = strip_times[1].as_secs_f64() * 1000.0;
+    let ratio = strip_ms / full_ms;
+    assert!(
+        ratio < 2.0,
+        "15-strip render ({strip_ms:.1} ms) should stay well below 2x single-pass ({full_ms:.1} ms), ratio={ratio:.2}x"
+    );
+}
