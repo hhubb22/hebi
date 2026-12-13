@@ -1,12 +1,13 @@
 //! Lazy, generation-checked navigation over the latest cross-reference map.
 use super::*;
+use std::{cell::Cell, collections::btree_map::Entry as MapEntry, rc::Rc};
 
 pub type ObjectRef = (u32, u16);
 const MAX_DEPTH: usize = 64;
 
 /// Page metadata in default user space. Resources retain their PDF dictionary
 /// syntax so nested assets can be fetched independently of navigation.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Page {
     pub reference: ObjectRef,
     pub media_box: [f64; 4],
@@ -17,11 +18,238 @@ pub struct Page {
     pub resources: Vec<u8>,
 }
 
+/// The index and resolved pages share a per-tree storage allowance of
+/// `Limits::decoded_bytes`, independent of each stream's decode budget.
 pub struct PageTree<'pdf, 'src> {
     pdf: &'pdf Bootstrap<'src>,
     root: ObjectRef,
     version: (u8, u8),
     count: usize,
+    cache: Cell<PageTreeCache>,
+}
+
+#[derive(Default)]
+struct PageTreeCache {
+    remaining: usize,
+    root: Option<Rc<Node>>,
+    branches: BTreeMap<ObjectRef, ChildIndex>,
+    pages: BTreeMap<usize, Page>,
+}
+
+// Charge the retained records and their variable-length payloads. Exhausting
+// this allowance disables further insertions, never a valid page lookup.
+fn reserve(remaining: &mut usize, cost: usize) -> bool {
+    if let Some(left) = remaining.checked_sub(cost) {
+        *remaining = left;
+        true
+    } else {
+        false
+    }
+}
+
+struct Node {
+    id: ObjectRef,
+    attrs: Attributes,
+    kind: NodeKind,
+}
+
+enum NodeKind {
+    Branch {
+        count: usize,
+        kids: Option<Rc<[u8]>>,
+    },
+    Leaf {
+        unit: Option<Vec<u8>>,
+    },
+}
+
+impl Node {
+    fn branch(id: ObjectRef, count: usize, dict: &Dict<'_>) -> Self {
+        Self {
+            id,
+            attrs: Attributes::from_dict(dict),
+            kind: NodeKind::Branch {
+                count,
+                kids: dict.get(b"/Kids").filter(|&v| v != b"null").map(Rc::from),
+            },
+        }
+    }
+
+    fn read_child(
+        pdf: &Bootstrap<'_>,
+        id: ObjectRef,
+        parent: ObjectRef,
+        cancel: &Cancellation,
+    ) -> Result<(Self, usize)> {
+        let bytes = pdf.object(id, cancel)?;
+        let dict = Cursor(&bytes).dict()?;
+        if Cursor(required(&dict, b"/Parent")?).reference()? != parent {
+            return Err(Error::Invalid);
+        }
+        match required(&dict, b"/Type")? {
+            b"/Pages" => {
+                let pages = pdf.count(&dict, cancel)?;
+                Ok((Self::branch(id, pages, &dict), pages))
+            }
+            b"/Page" => Ok((
+                Self {
+                    id,
+                    attrs: Attributes::from_dict(&dict),
+                    // /UserUnit is local to the leaf.
+                    kind: NodeKind::Leaf {
+                        unit: dict.get(b"/UserUnit").map(<[u8]>::to_vec),
+                    },
+                },
+                1,
+            )),
+            _ => Err(Error::Invalid),
+        }
+    }
+
+    fn cost(&self) -> usize {
+        let extra = match &self.kind {
+            NodeKind::Branch { kids, .. } => kids.as_deref(),
+            NodeKind::Leaf { unit } => unit.as_deref(),
+        };
+        let mut bytes = size_of::<Self>() + 2 * size_of::<usize>();
+        for value in [
+            self.attrs.media.as_deref(),
+            self.attrs.crop.as_deref(),
+            self.attrs.rotation.as_deref(),
+            self.attrs.resources.as_deref(),
+            extra,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            bytes = bytes.saturating_add(value.len());
+        }
+        bytes
+    }
+}
+
+struct Walk {
+    index: usize,
+    visited: usize,
+    ancestors: Vec<ObjectRef>,
+    retain: bool,
+}
+
+struct ChildIndex {
+    kids: Rc<[u8]>,
+    // Byte offset just past the last fully validated reference.
+    offset: usize,
+    // Each pair holds the cumulative page count and its validated child.
+    scanned: Vec<(usize, Rc<Node>)>,
+    seen: BTreeSet<ObjectRef>,
+}
+
+impl ChildIndex {
+    fn new(pdf: &Bootstrap<'_>, raw: &Rc<[u8]>, cancel: &Cancellation) -> Result<Self> {
+        let kids = if raw.starts_with(b"[") {
+            Rc::clone(raw)
+        } else {
+            Rc::from(pdf.resolve(raw, cancel)?)
+        };
+        let mut cursor = Cursor(&kids);
+        cursor.expect(b"[")?;
+        let offset = kids.len() - cursor.0.len();
+        Ok(Self {
+            kids,
+            offset,
+            scanned: Vec::new(),
+            seen: BTreeSet::new(),
+        })
+    }
+}
+
+impl PageTreeCache {
+    fn child(
+        &mut self,
+        pdf: &Bootstrap<'_>,
+        parent: &Node,
+        walk: &mut Walk,
+        cancel: &Cancellation,
+    ) -> Result<Rc<Node>> {
+        let NodeKind::Branch { count, kids } = &parent.kind else {
+            return Err(Error::Invalid);
+        };
+        let raw = kids.as_ref().ok_or(Error::Invalid)?;
+        let mut transient;
+        let branch = match self.branches.entry(parent.id) {
+            MapEntry::Occupied(entry) => entry.into_mut(),
+            MapEntry::Vacant(entry) => {
+                let branch = ChildIndex::new(pdf, raw, cancel)?;
+                let mut cost = size_of::<(ObjectRef, ChildIndex)>();
+                if !Rc::ptr_eq(raw, &branch.kids) {
+                    cost = cost.saturating_add(branch.kids.len());
+                }
+                if walk.retain && reserve(&mut self.remaining, cost) {
+                    entry.insert(branch)
+                } else {
+                    transient = branch;
+                    walk.retain = false;
+                    &mut transient
+                }
+            }
+        };
+
+        let pos = branch
+            .scanned
+            .partition_point(|(end, _)| *end <= walk.index);
+        let mut start = pos.checked_sub(1).map_or(0, |i| branch.scanned[i].0);
+        walk.visited = walk.visited.checked_add(pos).ok_or(Error::Limit)?;
+        if let Some((_, child)) = branch.scanned.get(pos) {
+            walk.visited = walk.visited.checked_add(1).ok_or(Error::Limit)?;
+            if walk.visited > pdf.limits.entries {
+                return Err(Error::Limit);
+            }
+            walk.index -= start;
+            return Ok(Rc::clone(child));
+        }
+
+        let mut cursor = Cursor(&branch.kids[branch.offset..]);
+        let mut uncached = BTreeSet::new();
+        loop {
+            cancel.check()?;
+            cursor.skip();
+            if cursor.consume(b"]") {
+                return Err(Error::Invalid);
+            }
+            let id = cursor.reference()?;
+            if walk.ancestors.contains(&id) || branch.seen.contains(&id) || uncached.contains(&id) {
+                return Err(Error::Cycle);
+            }
+            walk.visited = walk.visited.checked_add(1).ok_or(Error::Limit)?;
+            if walk.visited > pdf.limits.entries {
+                return Err(Error::Limit);
+            }
+            let (child, pages) = Node::read_child(pdf, id, parent.id, cancel)?;
+            let end = start
+                .checked_add(pages)
+                .filter(|end| end <= count)
+                .ok_or(Error::Invalid)?;
+            let child = Rc::new(child);
+            // Commit the byte offset and prefix sum only after validation.
+            // Once the budget runs out, scan the rest without creating gaps.
+            let cost = child
+                .cost()
+                .saturating_add(size_of::<ObjectRef>() + 2 * size_of::<(usize, Rc<Node>)>());
+            walk.retain = walk.retain && reserve(&mut self.remaining, cost);
+            if walk.retain {
+                branch.seen.insert(id);
+                branch.scanned.push((end, Rc::clone(&child)));
+                branch.offset = branch.kids.len() - cursor.0.len();
+            } else {
+                uncached.insert(id);
+            }
+            if walk.index < end {
+                walk.index -= start;
+                return Ok(child);
+            }
+            start = end;
+        }
+    }
 }
 
 fn required<'a>(dict: &Dict<'a>, key: &[u8]) -> Result<&'a [u8]> {
@@ -227,11 +455,21 @@ impl<'src> Bootstrap<'src> {
         if required(&node, b"/Type")? != b"/Pages" || node.get(b"/Parent").is_some() {
             return Err(Error::Invalid);
         }
+        let count = self.count(&node, cancel)?;
+        let mut cache = PageTreeCache {
+            remaining: self.limits.decoded_bytes,
+            ..PageTreeCache::default()
+        };
+        let root_node = Node::branch(root, count, &node);
+        if reserve(&mut cache.remaining, root_node.cost()) {
+            cache.root = Some(Rc::new(root_node));
+        }
         Ok(PageTree {
             pdf: self,
             root,
             version,
-            count: self.count(&node, cancel)?,
+            count,
+            cache: Cell::new(cache),
         })
     }
 }
@@ -245,16 +483,33 @@ struct Attributes {
 }
 
 impl Attributes {
-    fn overlay(&mut self, node: &Dict<'_>) {
+    fn from_dict(node: &Dict<'_>) -> Self {
+        let mut attrs = Self::default();
         for (key, field) in [
-            (b"/MediaBox".as_slice(), &mut self.media),
-            (b"/CropBox", &mut self.crop),
-            (b"/Rotate", &mut self.rotation),
-            (b"/Resources", &mut self.resources),
+            (b"/MediaBox".as_slice(), &mut attrs.media),
+            (b"/CropBox", &mut attrs.crop),
+            (b"/Rotate", &mut attrs.rotation),
+            (b"/Resources", &mut attrs.resources),
         ] {
             if let Some(value) = node.get(key).filter(|v| *v != b"null") {
                 *field = Some(value.to_vec());
             }
+        }
+        attrs
+    }
+
+    fn overlay_attrs(&mut self, local: &Self) {
+        if let Some(value) = &local.media {
+            self.media = Some(value.clone());
+        }
+        if let Some(value) = &local.crop {
+            self.crop = Some(value.clone());
+        }
+        if let Some(value) = &local.rotation {
+            self.rotation = Some(value.clone());
+        }
+        if let Some(value) = &local.resources {
+            self.resources = Some(value.clone());
         }
     }
 }
@@ -269,68 +524,57 @@ impl PageTree<'_, '_> {
 
     /// Select a zero-based page by skipping preceding subtrees using /Count.
     /// Only selected ancestors contribute inheritable attributes.
-    pub fn page(&self, mut index: usize, cancel: &Cancellation) -> Result<Page> {
+    pub fn page(&self, page_index: usize, cancel: &Cancellation) -> Result<Page> {
         cancel.check()?;
-        if index >= self.count {
+        if page_index >= self.count {
             return Err(Error::Bounds);
         }
-        let mut current = self.root;
-        let mut bytes = self.pdf.object(current, cancel)?;
-        let mut visited = BTreeSet::from([current]);
-        let mut attributes = Attributes::default();
-        let mut remaining = self.count;
-        'path: for _ in 0..MAX_DEPTH {
-            let node = Cursor(&bytes).dict()?;
-            attributes.overlay(&node);
-            let kids = self.pdf.resolve(required(&node, b"/Kids")?, cancel)?;
-            let mut children = Cursor(&kids);
-            children.expect(b"[")?;
-            loop {
-                children.skip();
-                if children.consume(b"]") {
-                    return Err(Error::Invalid);
-                }
-                let id = children.reference()?;
-                if !visited.insert(id) {
-                    return Err(Error::Cycle);
-                }
-                if visited.len() > self.pdf.limits.entries {
-                    return Err(Error::Limit);
-                }
-                let child = self.pdf.object(id, cancel)?;
-                let dict = Cursor(&child).dict()?;
-                if Cursor(required(&dict, b"/Parent")?).reference()? != current {
-                    return Err(Error::Invalid);
-                }
-                let branch = match required(&dict, b"/Type")? {
-                    b"/Pages" => true,
-                    b"/Page" => false,
-                    _ => return Err(Error::Invalid),
-                };
-                let count = if branch {
-                    self.pdf.count(&dict, cancel)?
-                } else {
-                    1
-                };
-                if count > remaining {
-                    return Err(Error::Invalid);
-                }
-                if index >= count {
-                    index -= count;
-                    remaining -= count;
-                    continue;
-                }
-                if branch {
-                    remaining = count;
-                    current = id;
-                    bytes = child;
-                    continue 'path;
-                }
-                attributes.overlay(&dict);
-                // Unlike the page boxes and resources, /UserUnit is not inherited.
-                let unit = dict.get(b"/UserUnit").unwrap_or(b"null");
-                return self.leaf(id, attributes, unit, cancel);
+        // Keep the cache private to this lookup across callbacks to ByteSource.
+        let mut cache = self.cache.take();
+        let result = self.lookup(page_index, cancel, &mut cache);
+        self.cache.set(cache);
+        result
+    }
+
+    fn lookup(
+        &self,
+        page_index: usize,
+        cancel: &Cancellation,
+        cache: &mut PageTreeCache,
+    ) -> Result<Page> {
+        if let Some(page) = cache.pages.get(&page_index) {
+            return Ok(page.clone());
+        }
+        let mut node = match &cache.root {
+            Some(root) => Rc::clone(root),
+            None => {
+                let bytes = self.pdf.object(self.root, cancel)?;
+                Rc::new(Node::branch(self.root, self.count, &Cursor(&bytes).dict()?))
             }
+        };
+        let mut walk = Walk {
+            index: page_index,
+            visited: 1,
+            ancestors: Vec::new(),
+            retain: cache.root.is_some(),
+        };
+        let mut attrs = Attributes::default();
+        for _ in 0..MAX_DEPTH {
+            cancel.check()?;
+            walk.ancestors.push(node.id);
+            attrs.overlay_attrs(&node.attrs);
+            let child = cache.child(self.pdf, &node, &mut walk, cancel)?;
+            if let NodeKind::Leaf { unit } = &child.kind {
+                attrs.overlay_attrs(&child.attrs);
+                let page =
+                    self.leaf(child.id, attrs, unit.as_deref().unwrap_or(b"null"), cancel)?;
+                let cost = size_of::<(usize, Page)>().saturating_add(page.resources.len());
+                if reserve(&mut cache.remaining, cost) {
+                    cache.pages.insert(page_index, page.clone());
+                }
+                return Ok(page);
+            }
+            node = child;
         }
         Err(Error::Limit)
     }

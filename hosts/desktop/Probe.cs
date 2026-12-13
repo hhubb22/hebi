@@ -306,8 +306,8 @@ static partial class Probe {
                 try {
                     if (args.Length == 1) await Read(args[0]);
                     else {
-                        var test = Check(args[0], args[1]);
-                        if (await Task.WhenAny(test, Task.Delay(90000)) != test) throw new TimeoutException();
+                        var test = args[0] == "--matrix" ? Matrix(args[1], args[2]) : Check(args[0], args[1]);
+                        if (await Task.WhenAny(test, Task.Delay(args[0] == "--matrix" ? 480000 : 90000)) != test) throw new TimeoutException();
                         await test;
                     }
                     Require(hebi_outstanding().ToUInt64() == 0, "leaked views or buffers");

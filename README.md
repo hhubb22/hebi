@@ -9,7 +9,9 @@ Hebi 是一个用 Rust 编写的 EPUB 和 PDF 阅读器核心库。它可以读�
 | 保存阅读位置和批注 | 用原生锚点恢复位置，在本地文件或 IndexedDB 中保存进度和高亮，不修改原件。 |
 | 显示与刷新 | 处理连续翻页和迟到回执，绘制 RGBA8 或 Gray8 瓦片，计算灰阶或单色墨水屏的刷新区域。面板仅做过软件回放。 |
 
-想直接打开本地文件，请运行 [Web 阅读器](docs/web-host.md#打开本地文件)。Linux Chromium 已验证 [4 本 EPUB 和 5 份 PDF](docs/m1-fixtures.md) 的阅读与定位。[Windows 双窗口](docs/desktop-host.md)和 [iOS 模拟器](docs/ios-host.md)已验证 RTL EPUB 和带文件头偏移的 PDF，包括重开后恢复进度与高亮，其余主样例仍需分别验证。
+想直接打开本地文件，请运行 [Web 阅读器](docs/web-host.md#打开本地文件)。Linux Chromium、[Windows WebView2](docs/desktop-host.md) 和 [iOS 模拟器](docs/ios-host.md) 分别通过 [4 本 EPUB 和 5 份 PDF](docs/m1-fixtures.md) 的阅读与定位。每端核对 20 个 EPUB 锚和 20 个 PDF 锚，并复验并发保存后重开文件的进度和高亮。详见 [M1 验收记录](docs/m1-acceptance.md)。
+
+当前能力限于已验证的格式和宿主。EPUB 2.0.1 支持与异常文件恢复、高级原生排版、PDF 原件写回和签名、复杂字体与过滤器、色彩管理、扩展 DRM、脚本互操作和复杂 OCR 去重均在后续阶段。
 
 ## 快速开始
 
