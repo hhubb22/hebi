@@ -32,6 +32,14 @@ pub enum Stage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum AssetKind {
+    Stylesheet,
+    Image,
+    Font,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Location {
     Source,
     Container,
@@ -48,6 +56,7 @@ pub enum Location {
     Asset {
         spine: usize,
         index: usize,
+        kind: AssetKind,
     },
     PdfHeader,
     PdfTrailer,

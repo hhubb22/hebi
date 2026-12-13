@@ -4,12 +4,12 @@
 use super::{
     Cancellation, Error as EpubError,
     publication::{
-        Layout, OccurrenceId, Progression, Publication, Resource, Slot, Spread, resolve,
+        Layout, OccurrenceId, Progression, Publication, Resource, Slot, Spread, Version, resolve,
     },
 };
 use crate::{
     access::{AccessError, AccessLease, Operation},
-    compat::{Cause, Location, Outcome, Stage},
+    compat::{AssetKind as Kind, Cause, Location, Outcome, Stage},
     session::{InstanceId, Session, State},
 };
 use std::{
@@ -17,7 +17,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+mod bitmap;
 mod css;
+mod svg;
 mod xhtml;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -126,7 +128,7 @@ pub struct Asset {
 
 pub struct Chapter {
     pub occurrence: OccurrenceId,
-    /// Resolved XHTML member, which can differ from the spine's primary item.
+    /// Resolved content member, which can differ from the spine's primary item.
     pub path: String,
     pub progression: Progression,
     pub layout: Layout,
@@ -159,6 +161,7 @@ pub(super) struct Omitted {
     pub script: bool,
     pub image: bool,
     pub primary: Option<Missing>,
+    media_alias: bool,
 }
 
 impl Publication<'_, '_> {
@@ -189,19 +192,19 @@ impl Publication<'_, '_> {
         if let Some(log) = self.book.options.diagnostics {
             let spine = occurrence.0;
             match &result {
-                Ok((_, chapter)) => {
+                Ok(_) => {
+                    if omitted.media_alias {
+                        log.record(
+                            Stage::Chapter,
+                            Location::Spine(spine),
+                            Cause::MediaType,
+                            Outcome::Recovered,
+                        );
+                    }
                     if let Some(reason) = &omitted.primary {
                         log.record(
                             Stage::Chapter,
                             Location::Spine(spine),
-                            reason.into(),
-                            Outcome::Degraded,
-                        );
-                    }
-                    for (index, reason) in chapter.missing.values().enumerate() {
-                        log.record(
-                            Stage::Chapter,
-                            Location::Asset { spine, index },
                             reason.into(),
                             Outcome::Degraded,
                         );
@@ -257,8 +260,23 @@ impl Publication<'_, '_> {
             missing: BTreeMap::new(),
             remaining: 16 << 20,
         };
-        let chapter = build.fallback(resource, true, |b, r| b.xhtml(occurrence, r))?;
+        let mut chapter = build.fallback(resource, true, |b, r| b.xhtml(occurrence, r))?;
         cancel.check().map_err(EpubError::from)?;
+        for (index, (path, (kind, reason))) in build.missing.into_iter().enumerate() {
+            if let Some(log) = self.book.options.diagnostics {
+                log.record(
+                    Stage::Chapter,
+                    Location::Asset {
+                        spine: occurrence.0,
+                        index,
+                        kind,
+                    },
+                    (&reason).into(),
+                    Outcome::Degraded,
+                );
+            }
+            chapter.missing.insert(path, reason);
+        }
         Ok((id, chapter))
     }
 }
@@ -315,15 +333,8 @@ struct Build<'a> {
     first: BTreeMap<&'a str, OccurrenceId>,
     urls: BTreeMap<&'a str, String>,
     assets: BTreeMap<String, Asset>,
-    missing: BTreeMap<String, Missing>,
+    missing: BTreeMap<String, (Kind, Missing)>,
     remaining: u64,
-}
-
-#[derive(Clone, Copy)]
-enum Kind {
-    Stylesheet,
-    Image,
-    Font,
 }
 
 impl Kind {
@@ -346,6 +357,39 @@ impl Kind {
             ),
         }
     }
+}
+
+// The manifest retains the original spelling. A mounted asset may advertise
+// a canonical type only after the declared use and payload have been checked.
+fn media_type<'a>(publication: &Publication<'_, '_>, declared: &'a str) -> &'a str {
+    if publication.version() == Version::Epub2
+        && publication.book.options.mode == crate::compat::Mode::Compatible
+    {
+        match declared {
+            "application/x-font-ttf" | "application/x-font-truetype" => "font/ttf",
+            "application/x-font-otf" => "font/otf",
+            "image/jpg" => "image/jpeg",
+            _ => declared,
+        }
+    } else {
+        declared
+    }
+}
+
+fn valid_alias(mime: &str, bytes: &[u8]) -> bool {
+    if mime == "image/jpeg" {
+        return bytes.ends_with(b"\xff\xd9")
+            && bitmap::jpeg(bytes).is_some_and(|(w, h)| w != 0 && h != 0);
+    }
+    ttf_parser::Face::parse(bytes, 0).is_ok_and(|face| {
+        let tables = face.tables();
+        tables.cmap.is_some()
+            && match mime {
+                "font/ttf" => bytes.starts_with(b"\0\x01\0\0") && tables.glyf.is_some(),
+                "font/otf" => bytes.starts_with(b"OTTO") && tables.cff.is_some(),
+                _ => false,
+            }
+    })
 }
 
 // Reject mislabeled documents before exposing any binary payload. A host
@@ -389,7 +433,7 @@ impl<'a> Build<'a> {
             seen.push(item.id.as_str());
             let result = if self.publication.book.members.contains_key(&item.path) {
                 match load(self, item) {
-                    Err(Error::Epub(EpubError::Unsupported)) => {
+                    Err(Error::Epub(EpubError::BadEncoding)) => {
                         Err(Error::Unavailable(Missing::Encoding))
                     }
                     other => other,
@@ -426,7 +470,7 @@ impl<'a> Build<'a> {
         };
         match result {
             Err(Error::Unavailable(why)) => {
-                self.missing.insert(path, why);
+                self.missing.insert(path, (kind, why));
                 if self.missing.len() > 256 {
                     return Err(EpubError::LimitExceeded.into());
                 }
@@ -437,7 +481,8 @@ impl<'a> Build<'a> {
     }
 
     fn load_asset(&mut self, item: &'a Resource, kind: Kind) -> Result<String> {
-        if !kind.supports(&item.media_type) {
+        let mime = media_type(self.publication, &item.media_type);
+        if !kind.supports(mime) {
             return Err(Error::Unavailable(Missing::MediaType(
                 item.media_type.clone(),
             )));
@@ -448,6 +493,7 @@ impl<'a> Build<'a> {
         let book = self.publication.book;
         self.charge(book.members[&item.path].size)?;
         let mut bytes = book.read(&item.path, self.cancel)?;
+        let alias = mime != item.media_type;
         if let Some(fonts) = &self.publication.package.fonts
             && fonts.restore(&item.path, &mut bytes)
             && !ttf_parser::Face::parse(&bytes, 0).is_ok_and(|face| {
@@ -458,20 +504,23 @@ impl<'a> Build<'a> {
             return Err(Error::Unavailable(Missing::ObfuscatedFont));
         }
         if matches!(kind, Kind::Stylesheet) {
-            let css = std::str::from_utf8(&bytes).map_err(|_| EpubError::Unsupported)?;
-            bytes = self.sheet(&item.path, css)?.into_bytes();
-        } else if !binary_signature(&item.media_type, &bytes) {
+            let size = bytes.len();
+            let css = super::text::stylesheet(bytes, size + self.remaining as usize, self.cancel)?;
+            self.charge(css.len().saturating_sub(size) as u64)?;
+            bytes = self.sheet(&item.path, &css)?.into_bytes();
+        } else if !binary_signature(mime, &bytes) || (alias && !valid_alias(mime, &bytes)) {
             return Err(Error::Unavailable(Missing::Encoding));
         }
         if self.assets.len() >= 256 {
             return Err(EpubError::LimitExceeded.into());
         }
+        self.omitted.media_alias |= alias;
         let url = format!("hebi-resource:{}-{}", self.id.0, self.assets.len());
         self.assets.insert(
             url.clone(),
             Asset {
                 path: item.path.clone(),
-                media_type: item.media_type.clone(),
+                media_type: mime.to_owned(),
                 bytes,
             },
         );

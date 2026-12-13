@@ -66,7 +66,7 @@ addEventListener("message", async ({ source, ports, data }) => {
     :where(body) { margin: 0; color: #292c26; font: ${font}px/1.72 Georgia, 'Liberation Serif', IPAGothic, serif;
       overflow-wrap: anywhere; padding-inline: 1px; }
     :where(p) { margin: 0; margin-block-end: 1em; }
-    :where(img) { max-inline-size: 100%; }
+    :where(img) { max-inline-size: 100%; max-block-size: 100vh; object-fit: contain; }
   `;
   style.textContent += `
     ::selection { background: #c9dfd2; }
@@ -74,6 +74,7 @@ addEventListener("message", async ({ source, ports, data }) => {
   `;
   document.head.append(style);
   document.addEventListener("selectionchange", () => {
+    if (chapter.fallback || chapter.imageOnly) return;
     const selection = getSelection();
     const hit = !selection.isCollapsed && map.read(selection.getRangeAt(0));
     port.postMessage({ type: "selection", range: hit?.kind === "source" ? hit : null });
@@ -89,7 +90,19 @@ addEventListener("message", async ({ source, ports, data }) => {
   };
   // Force style resolution before awaiting the current FontFaceSet promise.
   root.getBoundingClientRect();
-  await Promise.allSettled([document.fonts.ready, ...Array.from(document.images, img => img.decode())]);
+  const images = Array.from(document.images);
+  const decoded = await Promise.allSettled(images.map(img => img.decode()));
+  await document.fonts.ready;
+  if (chapter.imageOnly && !images.some((img, i) => {
+    if (decoded[i].status !== "fulfilled" || !img.naturalWidth || !img.naturalHeight ||
+        !img.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const rect = img.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.left < innerWidth && rect.top < innerHeight
+      && rect.right > 0 && rect.bottom > 0;
+  })) {
+    port.postMessage({ type: "imageError" });
+    return;
+  }
   const sections = [];
   if (chapter.focus && !chapter.fixed) {
     const range = map.project(chapter.focus);

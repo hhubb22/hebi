@@ -2,6 +2,8 @@
 
 在[静态章节](epub-static.md)上使用 [`hebi::epub::cfi::Index`](../src/epub/cfi.rs)。持久记录保存原文坐标，不保存视口、行号、修改后的 DOM 路径或上次的命中矩形。Rust 负责核对原文；宿主负责当前挂载的布局和选区。
 
+[图像章与作者回退章](epub-images.md)用 `Publication::chapter_anchor` 保存章节位置，重开同样由 `Publication::cfi_candidates` 核对。下面的 `Index` 接口只处理主资源文本。
+
 ## 生成和核对 Locator
 
 1. 在同一固定快照上取得 `Publication` 和经过访问检查的 `Chapter`。在执行器调用 `Index::new(&publication, chapter, &cancel)`。它重读默认 OPF 和该次出现的原始 XHTML，不从过滤过的标记推断 CFI。索引借用本次章节，卸载、换源或撤权时一起丢弃。

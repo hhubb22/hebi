@@ -33,11 +33,11 @@ Stored 允许数据描述符和 UTF-8 标志（掩码 `0x0808`），Deflate 还�
 - `progression()` 返回 `Default`、`Ltr` 或 `Rtl`。页面推进方向、文字书写方向和手势映射分别处理。
 - EPUB 2 的 `spine@toc` 必须引用清单中媒体类型为 `application/x-dtbncx+xml` 的资源。按 `navMap` 内 `navPoint` 的文档顺序读取首个文字标签和相对 NCX 的 `content@src`，保留嵌套层级。`playOrder` 不改变目录顺序和翻章顺序。
 - EPUB 3 使用清单中唯一带 `nav` 属性的 XHTML 导航文档，读取其中的 `epub:type="toc"`。两个版本各用自己的目录，即使包内同时提供两种目录。
-- `toc()` 按需返回标签、嵌套深度、出现序号和可选片段。资源重复出现时，优先选第一个线性出现项。只有非线性出现项时，选其中的第一项。
+- `toc()` 按需返回标签、嵌套深度、出现序号和可选片段。`navigation()` 还返回目录来源。兼容模式可隔离本地坏链接，目录都不可用时按[阅读顺序列出](compatibility.md#epub-目录和局部故障)。资源重复出现时，优先选第一个线性出现项。只有非线性出现项时，选其中的第一项。
 - EPUB 2 的 [`guide()`](../src/epub/publication/epub2.rs) 单独读取 `cover`、`text`、`toc`，相对 OPF 解析路径和片段。清单资源位于 spine 之外时，出现序号为空。EPUB 3 返回空列表。
 - [`Index::fragment_point`](../src/epub/cfi.rs) 从元素 ID 定位到该元素内或其后的首个非空白文本位置，供宿主建立 CFI。找不到 ID 或后续文字时返回空值。
 
-XML 使用 UTF-8，禁用 DTD 解析。EPUB 2 仅在送入解析器前跳过已识别的 XHTML 1.1 或 NCX 2005-1 外部声明，保留源字节，不取回外部文件，不接受内部子集。[挂载静态章节](epub-static.md)时，缺件可沿作者声明的 `fallback` 查找替代项，局部缺失记录在 `Chapter.missing`。章节资源可还原 IDPF 混淆字体，选面和塑形见[原生文字行](epub-lines.md)，重排、裁剪和跨页见[离散分页](epub-pages.md)。读取 SVG 或 MathML 资源路径不代表支持其排版。
+XML 接受 UTF-8 和带字节序标记的 UTF-16，编码声明须与输入一致，禁用 DTD 解析。详见[编码、旧媒体类型与诊断](epub-legacy.md)。EPUB 2 仅在送入解析器前跳过已识别的 XHTML 1.1 或 NCX 2005-1 外部声明，保留源字节，不取回外部文件，不接受内部子集。[挂载静态章节](epub-static.md)时，缺件可沿作者声明的 `fallback` 查找替代项，局部缺失记录在 `Chapter.missing`。章节资源可还原 IDPF 混淆字体，选面和塑形见[原生文字行](epub-lines.md)，重排、裁剪和跨页见[离散分页](epub-pages.md)。Web 阅读器可显示[单图 SVG 封面](epub-images.md)。完整 SVG 和 MathML 排版仍不支持。
 
 <a id="pdf"></a>
 

@@ -26,6 +26,11 @@ async function run(bytes, mode, checkToc) {
       navigation = { pages: reply.meta.pages, toc: reply.meta.toc };
     }
     if (command.type === "render") {
+      if (reply.unavailable) {
+        const reason = diagnostics.entries.at(-1);
+        if (reason?.outcome !== "rejected" || reason.cause !== reply.unavailable) throw Error("missing failure reason");
+        return { stage: "render", result: "rejected", error: reason.code, diagnostics };
+      }
       if (reply.xhtml) {
         return { stage: "render", result: "xhtml", assets: Object.keys(reply.assets).length, diagnostics, navigation };
       }

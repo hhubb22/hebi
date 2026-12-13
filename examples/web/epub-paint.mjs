@@ -53,7 +53,7 @@ export async function franky(page, frame, evidence) {
 
 // Decode a real iframe screenshot in the host. No data: permission is needed
 // in the chapter. Use CSS pixels so the sample coordinates are DOM rectangles.
-async function sample(page, points) {
+export async function sample(page, points) {
   const png = await page.locator("iframe").screenshot({ scale: "css" });
   return page.evaluate(async ({ png, points }) => {
     const image = new Image();
