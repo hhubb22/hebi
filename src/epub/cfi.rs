@@ -83,7 +83,7 @@ fn step(input: &mut &str) -> Option<Step> {
 
 fn steps(input: &mut &str, mut path: Vec<Step>) -> Option<Vec<Step>> {
     while input.starts_with('/') {
-        if path.len() >= 128 || path.last().is_some_and(|s| s.number % 2 == 1) {
+        if path.len() >= 128 || path.last().is_some_and(|s| !s.number.is_multiple_of(2)) {
             return None;
         }
         path.push(step(input)?);
@@ -101,7 +101,7 @@ impl Address {
     fn read(input: &mut &str, parent: Vec<Step>, bias: Bias) -> Option<Self> {
         let path = steps(input, parent)?;
         let last = path.last()?;
-        if last.number % 2 == 0 || last.id.is_some() {
+        if last.number.is_multiple_of(2) || last.id.is_some() {
             return None;
         }
         *input = input.strip_prefix(':')?;
@@ -130,7 +130,7 @@ impl Parsed {
         }
         let mut input = raw.strip_prefix("epubcfi(")?.strip_suffix(')')?;
         let package = [step(&mut input)?, step(&mut input)?];
-        if package.iter().any(|s| s.number % 2 != 0) {
+        if package.iter().any(|s| !s.number.is_multiple_of(2)) {
             return None;
         }
         input = input.strip_prefix('!')?;

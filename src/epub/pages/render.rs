@@ -11,7 +11,7 @@ fn fit([w, h]: Point, [width, height]: Point, slot: Slot) -> (Rect, Affine) {
     let (left, right) = match slot {
         Slot::Left => (w / 2. - dx, w / 2.),
         Slot::Right => (w / 2., w / 2. + dx),
-        Slot::Center => ((w - dx) / 2., (w + dx) / 2.),
+        Slot::Center => ((w - dx) / 2., f64::midpoint(w, dx)),
     };
     let top = (h - dy) / 2.;
     let bounds = Rect {

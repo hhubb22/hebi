@@ -346,7 +346,7 @@ impl<'a> FaceData<'a, '_> {
         let (mut before, mut after) = if ttb {
             (form.size / 2., form.size / 2.)
         } else if form.rotated {
-            let half = (ascent + descent) / 2.;
+            let half = f64::midpoint(ascent, descent);
             (half, half)
         } else {
             (ascent, descent)

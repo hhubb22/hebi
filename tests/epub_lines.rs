@@ -83,7 +83,7 @@ fn render(lines: &Lines<'_>, width: u32, height: u32) -> Surface {
 }
 
 fn center(bounds: Rect) -> [f64; 2] {
-    std::array::from_fn(|i| (bounds.min[i] + bounds.max[i]) / 2.)
+    std::array::from_fn(|i| f64::midpoint(bounds.min[i], bounds.max[i]))
 }
 
 // Hit a painted pixel, not just an inferred box center.
