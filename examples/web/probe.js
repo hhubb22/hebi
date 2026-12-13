@@ -20,6 +20,8 @@ const scope = { instance: 1, snapshot: 12, grant: 3, occurrence: 2, resource: "c
 const chapter = {
   path: "/body/p[1]/text()[1]",
   text: "Opening 🐍 a document with some words before the target anchor.",
+  lang: "en-US",
+  title: "Hebi Web Reader — Chapter",
 };
 const start = chapter.text.indexOf("target");
 const anchor = { path: chapter.path, start, end: start + 6, occurrence: 2, resource: "chapter" };
@@ -83,6 +85,8 @@ async function verifyBridge() {
   check(!await view.open({ ...scope, grant: 2 }, scope.resource), "old grant accepted");
   const mounted = await view.open(scope, scope.resource);
   check(mounted?.isolated && mounted.origin === "null", "sandbox isolation failed");
+  check(mounted.lang === chapter.lang && mounted.title === chapter.title,
+    "document metadata not applied");
   check((await view.measure(760, { ...anchor, occurrence: 1 })).type === "invalid",
     "wrong spine occurrence");
   const wide = await view.measure(760);

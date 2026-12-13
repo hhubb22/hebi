@@ -3,17 +3,27 @@
 mod reading;
 pub use reading::*;
 
-use hebi::raster::{Affine, Format, Layout, Surface};
+use hebi::{
+    html::HostDocument,
+    raster::{Affine, Format, Layout, Surface},
+};
 use std::sync::{Arc, Mutex};
 
 uniffi::setup_scaffolding!();
 
 const URL: &str = "hebi-reader://book/chapter.html";
-const HTML: &str = r#"<!DOCTYPE html><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<style>body{font:16px/24px monospace;margin:0}p{margin:0}</style>
-<p id="source">Read this short line and follow the anchor</p>"#;
+
+fn html() -> String {
+    HostDocument {
+        lang: Some("en"),
+        title: Some("Hebi Reader"),
+        viewport: Some("width=device-width, initial-scale=1"),
+        csp: Some("default-src 'none'; style-src 'unsafe-inline'"),
+        style: Some("body{font:16px/24px monospace;margin:0}p{margin:0}"),
+        body: r#"<p id="source">Read this short line and follow the anchor</p>"#,
+    }
+    .render()
+}
 
 #[derive(uniffi::Record)]
 pub struct Anchor {
@@ -52,14 +62,15 @@ impl ReaderView {
 
     pub fn resource(&self, url: String) -> Option<Vec<u8>> {
         let state = self.0.lock().ok()?;
-        (!state.closed && url == URL).then(|| HTML.as_bytes().to_vec())
+        (!state.closed && url == URL).then(|| html().into_bytes())
     }
 
     pub fn anchor(&self) -> Option<Anchor> {
         if self.0.lock().ok()?.closed {
             return None;
         }
-        let prefix = HTML
+        let doc = html();
+        let prefix = doc
             .split_once(r#"id="source">"#)?
             .1
             .split_once("anchor")?
@@ -141,5 +152,31 @@ mod tests {
         assert!(view.resource(URL.into()).is_none());
         assert!(view.release_frame(current.lease));
         assert!(!view.release_frame(current.lease));
+    }
+
+    #[test]
+    fn resource_uses_accessible_host_shell_and_preserves_anchor_offsets() {
+        let view = ReaderView::new();
+        let bytes = view.resource(URL.into()).unwrap();
+        let doc = std::str::from_utf8(&bytes).unwrap();
+        assert!(doc.starts_with("<!doctype html>\n<html lang=\"en\">\n"));
+        assert!(doc.contains("<title>Hebi Reader</title>"));
+        assert!(doc.contains("default-src 'none'; style-src 'unsafe-inline'"));
+        assert!(doc.contains("width=device-width, initial-scale=1"));
+
+        let anchor = view.anchor().unwrap();
+        assert_eq!(anchor.element, "source");
+        assert_eq!(anchor.start, 36);
+        assert_eq!(anchor.end, 42);
+        let text = doc
+            .split_once(r#"id="source">"#)
+            .unwrap()
+            .1
+            .split_once("</p>")
+            .unwrap()
+            .0;
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let slice = String::from_utf16(&units[anchor.start as usize..anchor.end as usize]).unwrap();
+        assert_eq!(slice, "anchor");
     }
 }

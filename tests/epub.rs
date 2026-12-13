@@ -842,3 +842,67 @@ fn w3c_static_chapters() {
         eprintln!("{name}: {} occurrences", p.reading_order().count());
     }
 }
+
+#[test]
+fn publication_metadata_and_host_document_contract() {
+    let package = br#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+        <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>  Botchan &amp; Friends  </dc:title>
+            <dc:language> ja </dc:language>
+        </metadata>
+        <manifest>
+            <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+            <item id="x" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>
+        <spine><itemref idref="x"/></spine>
+    </package>"#;
+    let source = MemorySource::new(archive(
+        &[
+            ("mimetype", b"application/epub+zip"),
+            (
+                XML,
+                br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>
+                <rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/>
+                </rootfiles></container>"#,
+            ),
+            ("EPUB/package.opf", package),
+            (
+                "EPUB/nav.xhtml",
+                br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:e="http://www.idpf.org/2007/ops">
+                <body><nav e:type="toc"><ol><li><a href="chapter.xhtml">Ch 1</a></li></ol></nav></body></html>"#,
+            ),
+            (
+                CHAPTER,
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body><p id="p">Hello</p></body></html>"#,
+            ),
+        ],
+        false,
+    ));
+    let cancel = Cancellation::default();
+    let book = Container::open(&source, Limits::default(), &cancel).unwrap();
+    let publication = Publication::open(&book, &cancel).unwrap();
+    let meta = publication.metadata();
+    assert_eq!(meta.title.as_deref(), Some("Botchan & Friends"));
+    assert_eq!(meta.language.as_deref(), Some("ja"));
+
+    let session = public_session();
+    let mut view = publication.static_view(Access::Public(&session)).unwrap();
+    let mount = view
+        .mount(Access::Public(&session), OccurrenceId(0), &cancel)
+        .unwrap();
+    let chapter = view.chapter(Access::Public(&session), mount).unwrap();
+    assert!(chapter.xhtml.contains(r#"lang="ja""#));
+    assert_eq!(chapter.texts.len(), 1);
+    assert_eq!(chapter.texts[0].text, "Hello");
+
+    let shell = hebi::html::HostDocument {
+        lang: meta.language.as_deref(),
+        title: meta.title.as_deref(),
+        csp: Some("default-src 'none'"),
+        body: r#"<p id="p">Hello</p>"#,
+        ..Default::default()
+    }
+    .render();
+    assert!(shell.contains(r#"<html lang="ja">"#));
+    assert!(shell.contains("<title>Botchan &amp; Friends</title>"));
+}

@@ -2,6 +2,7 @@
 use super::{Receiver, Reply, Sender, fresh};
 use hebi::{
     epub::{cfi::Index, chapter::Chapter, publication::Progression},
+    html::{DEFAULT_LANG, DEFAULT_TITLE},
     locator::{Anchor, Bias, Context, EpubPoint, Identity, Locator, PdfPoint, Resolution},
     pdf::{
         Bootstrap, Page,
@@ -435,7 +436,7 @@ pub(super) fn run(
         Some(locator) => resume(root, locator, reader.identity())?,
         None => 0,
     };
-    let (epub, rtl, toc): (_, _, Vec<_>) = match root {
+    let (epub, rtl, toc, lang, title): (_, _, Vec<_>, _, _) = match root {
         Root::Epub(book) => {
             let links: BTreeMap<_, _> = book
                 .toc(&cancel)
@@ -443,21 +444,31 @@ pub(super) fn run(
                 .into_iter()
                 .map(|link| (link.occurrence.0, link.label))
                 .collect();
+            let meta = book.metadata();
             (
                 true,
                 book.progression() == Progression::Rtl,
                 book.reading_order()
                     .map(|item| links.get(&item.id.0).cloned())
                     .collect(),
+                meta.language.as_deref().unwrap_or(DEFAULT_LANG).to_owned(),
+                meta.title.as_deref().unwrap_or(DEFAULT_TITLE).to_owned(),
             )
         }
-        Root::Pdf(tree) => (false, false, vec![None; tree.page_count()]),
+        Root::Pdf(tree) => (
+            false,
+            false,
+            vec![None; tree.page_count()],
+            DEFAULT_LANG.to_owned(),
+            DEFAULT_TITLE.to_owned(),
+        ),
     };
     if !(1..=4096).contains(&toc.len()) {
         return None;
     }
     let meta = reply(json!({"epub":epub,"rtl":rtl,"toc":toc,"index":index,
-        "restored":saved.is_some(),"revision":reader.identity().revision}))?;
+        "restored":saved.is_some(),"revision":reader.identity().revision,
+        "lang":lang,"title":title}))?;
     let view = reader.attach(0)?;
     let writer = store.start_progress(Public).ok()?;
     let mut book = Book {
