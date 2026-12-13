@@ -103,11 +103,11 @@ try {
     page = await context.newPage();
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.evaluate(async () => {
-      const { openSidecars, transact, applyProbe } = await import("/sidecar.js");
+      const { openSidecars, transact, exchange } = await import("/sidecar.js");
       const { instance } = await WebAssembly.instantiateStreaming(fetch("/sidecar.wasm"));
       const db = await openSidecars("hebi-contract");
       window.command = (cmd, deny) => transact(db, cmd.scope, phase => phase !== deny,
-        previous => applyProbe(instance.exports, cmd, previous));
+        previous => exchange(instance.exports, cmd, previous));
       window.images = () => new Promise((resolve, reject) => {
         const request = db.transaction("journals").objectStore("journals").getAll();
         request.onerror = () => reject(request.error);

@@ -57,6 +57,19 @@ fn open<'a>(budget: BudgetedSession, document: &'a Document<'_>) -> (Presenter, 
 }
 
 #[test]
+fn format_root_belongs_to_one_live_open_even_for_identical_bytes() {
+    let src = pages(LAST);
+    let (budget, doc) = probe(&src, Outcome::Public);
+    let (mut reader, content) = open(budget, &doc);
+    let (budget, other) = probe(&src, Outcome::Public);
+    let (_, foreign) = open(budget, &other);
+    assert!(reader.root(&content, 0).is_some());
+    assert!(reader.root(&foreign, 0).is_none());
+    reader.invalidate(Event::Close);
+    assert!(reader.root(&content, 0).is_none());
+}
+
+#[test]
 fn concurrent_views_cancel_independently_and_confirm_real_page_order() {
     let src = pages(LAST);
     let (budget, doc) = probe(&src, Outcome::Public);
@@ -210,7 +223,7 @@ fn revocation_or_expiry_between_submission_and_display_locks_every_view() {
             .unwrap()
             .complete(1, policy, |event| budget.step(event, |_| COST))
             .unwrap();
-        let (mut reader, _) = doc
+        let (mut reader, content) = doc
             .load::<u8, u8>(
                 budget,
                 "id".into(),
@@ -244,6 +257,7 @@ fn revocation_or_expiry_between_submission_and_display_locks_every_view() {
             );
         }
         let now = if explicit { 4 } else { 10 };
+        assert!(reader.root(&content, now).is_none());
         assert!(!reader.confirm(id, pending, now));
         assert_eq!(reader.session().state(), State::Locked);
         assert!(reader.view(id, now).is_none());

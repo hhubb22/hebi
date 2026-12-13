@@ -29,7 +29,7 @@
 - `progression()` 返回 `Default`、`Ltr` 或 `Rtl`。页面推进方向、文字书写方向和手势映射分别处理。
 - `toc()` 按需读取带有 `epub:type="toc"` 的导航，返回标签、嵌套深度、出现序号和可选片段。资源重复出现时，优先选第一个线性出现项。只有非线性出现项时，选其中的第一项。
 
-容器描述、OPF 和导航文档按 UTF-8 XML 处理，禁用 DTD。[挂载静态章节](epub-static.md)时，缺件可沿作者声明的 `fallback` 查找替代项，局部缺失记录在 `Chapter.missing`。章节资源可还原 IDPF 混淆字体，选面和塑形见[原生文字行](epub-lines.md)。读取 SVG 或 MathML 资源路径不代表支持其排版。
+容器描述、OPF 和导航文档按 UTF-8 XML 处理，禁用 DTD。[挂载静态章节](epub-static.md)时，缺件可沿作者声明的 `fallback` 查找替代项，局部缺失记录在 `Chapter.missing`。章节资源可还原 IDPF 混淆字体，选面和塑形见[原生文字行](epub-lines.md)，重排、裁剪和跨页见[离散分页](epub-pages.md)。读取 SVG 或 MathML 资源路径不代表支持其排版。
 
 <a id="pdf"></a>
 
@@ -50,7 +50,7 @@
 | `object((number, generation), cancel)` | 按对象号和生成号读取非流对象，支持从对象流中取出压缩对象。 |
 | `encrypted()` | 表示解析到的 trailer 中存在 `/Encrypt`。锁定时读取正文对象会返回 `Encrypted`。受支持的 PDF 2.0 单修订 Standard R6（AESV3）文件使用[受保护 `Session` 的独立执行器](pdf-standard.md)。 |
 
-[流解码器](../src/pdf/stream.rs)接受未过滤数据，以及由 `FlateDecode` 和 `ASCII85Decode` 组成的[过滤链](../src/pdf/filters.rs)。`FlateDecode` 支持无预测和单通道 8 位 PNG 预测。解码后的页面内容可用于[路径绘制](pdf-graphics.md)和[文本标记查询](pdf-text.md)，不代表支持完整页面成像。
+[流解码器](../src/pdf/stream.rs)接受未过滤数据，以及由 `FlateDecode` 和 `ASCII85Decode` 组成的[过滤链](../src/pdf/filters.rs)。`FlateDecode` 支持无预测和单通道 8 位 PNG 预测。页面合成支持[路径、Form、基础图像和高亮外观](pdf-graphics.md)。[单页文本层](pdf-glyphs.md)按简单字体字码生成原文字形与命中区域，和[文档文本字段](pdf-text.md)分开解码。
 
 ### 页面几何
 

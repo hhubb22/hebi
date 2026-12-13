@@ -41,7 +41,7 @@ EPUB 和 PDF 共用 [`hebi::sidecar`](../src/sidecar.rs)。用已登录用户的
 
 快照包含 `HSC1`、SHA‑256 校验和与 JSON 日志。校验和只检测损坏，不抵御恶意修改。遇到损坏或未知版本返回 `Corrupt`，不得自动清空重建。每个标识限 4096 UTF‑8 字节，用户输入和编码后的定位各限 1 MiB。每个作用域的完整快照限 16 MiB，包含进度、历史版本与冲突；超限返回 `TooLarge`，不自动淘汰回执。
 
-[`IndexedDB` 适配器](../examples/web/sidecar.js) 的 `transact` 在一个 `readwrite` 事务内读取、同步执行 WASM 变换、写入并提交。`Journal::from_image` 和 `image` 与原生共用字节格式，不在 JS 中往返解析持久化的 64 位数。只有键不存在时才新建日志。授权回调要按当前许可在读取、暂存、发布和交付时复核；`put` 成功不等于提交，只有 `oncomplete` 后才向调用者交付。提交后交付失败也按原操作 ID 对账。`applyProbe` 和[固定许可提供者](../examples/sidecar.rs)仅供测试，不是生产授权实现。
+[`IndexedDB` 适配器](../examples/web/sidecar.js) 的 `transact` 在一个 `readwrite` 事务内读取、同步执行 WASM 变换、写入并提交。`exchange` 传递 JSON 消息和独立的二进制内容。`Journal::from_image` 和 `image` 与原生共用字节格式，不在 JS 中往返解析持久化的 64 位数。只有键不存在时才新建日志。授权回调要按当前许可在读取、暂存、发布和交付时复核；`put` 成功不等于提交，只有 `oncomplete` 后才向调用者交付。提交后交付失败也按原操作 ID 对账。[固定许可提供者](../examples/sidecar.rs)仅供测试，[Web 阅读器](web-host.md)只处理公开内容。
 
 ## 复现
 

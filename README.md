@@ -4,12 +4,12 @@ Hebi 是一个用 Rust 编写的 EPUB 和 PDF 阅读器核心库。它可以读�
 
 | 需求 | 当前能力 |
 | --- | --- |
-| 读取 EPUB 3 | 查询阅读顺序和目录，挂载静态章节，还原 IDPF 混淆字体，恢复选区或绘制横竖排文字行。出版物脚本保持禁用。 |
-| 读取 PDF | 解析交叉引用、增量修订和页树，读取文本字段，绘制页面路径和单个字形。支持有限的 Standard R6 授权读取。 |
+| 读取 EPUB 3 | 读取目录和静态章节，还原 IDPF 混淆字体。原生后端可横竖排分页、重排并恢复选区，支持基础固定版式。出版物脚本保持禁用。 |
+| 读取 PDF | 解析交叉引用、增量修订和页树，绘制路径、简单字体、基础图像和高亮外观，查找并定位页内文字。支持有限的 Standard R6 授权读取。 |
 | 保存阅读位置和批注 | 用原生锚点恢复位置，在本地文件或 IndexedDB 中保存进度和高亮，不修改原件。 |
 | 显示与刷新 | 处理连续翻页和迟到回执，绘制 RGBA8 或 Gray8 瓦片，计算单色墨水屏的刷新区域。 |
 
-以上能力已分别验证，尚未完成 Web、Windows 和 iOS 三端的整页阅读验证。
+想直接打开本地文件，请运行 [Web 阅读器](docs/web-host.md#打开本地文件)。Chromium 和 Edge 已验证 RTL EPUB 和带文件头偏移的 PDF，包括关闭后恢复进度与高亮。Windows 原生宿主、iOS 及其余主样例尚未完成整页阅读验证。
 
 ## 快速开始
 
@@ -49,8 +49,9 @@ cargo run --manifest-path target/hebi-demo/Cargo.toml
 | 想做什么 | 文档 |
 | --- | --- |
 | 接入解析器、保存和恢复位置 | [核心库接入](docs/core.md) · [格式支持与读取限制](docs/architecture-reference.md) |
-| 显示 EPUB 章节和选区 | [静态章节与 IDPF 字体](docs/epub-static.md) · [CFI 与选区](docs/epub-cfi.md) · [原生文字行](docs/epub-lines.md) |
-| 读取和绘制 PDF | [文本与结构](docs/pdf-text.md) · [页面路径](docs/pdf-graphics.md) · [字体](docs/pdf-fonts.md) · [Standard R6 授权](docs/pdf-standard.md) |
+| 显示 EPUB 章节和选区 | [静态章节与 IDPF 字体](docs/epub-static.md) · [CFI 与选区](docs/epub-cfi.md) · [原生文字行](docs/epub-lines.md) · [分页与固定版式](docs/epub-pages.md) |
+| 读取和绘制 PDF | [文本与结构](docs/pdf-text.md) · [路径、图像和批注外观](docs/pdf-graphics.md) · [字体](docs/pdf-fonts.md) · [字形与页内查找](docs/pdf-glyphs.md) · [Standard R6 授权](docs/pdf-standard.md) |
+| 识别获准的扫描裁片 | [Ubuntu x86-64 离线英文 OCR](docs/desktop-ocr.md) |
 | 保存阅读进度和高亮 | [阅读会话](docs/navigation.md) · [进度与批注存储](docs/sidecar.md) |
 | 处理连续翻页、命中测试和刷新超时 | [多视图导航与帧提交](docs/navigation.md) · [墨水屏刷新](docs/eink.md) |
 | 准备像素缓冲或绘制路径 | [CPU 参考绘制](docs/cpu-raster.md) |

@@ -46,7 +46,9 @@ pub struct Document<'s> {
     format: Format<'s>,
 }
 
-enum Root<'a> {
+/// Format root for the trusted executor. Borrow it from the current Reader
+/// when resolving a table of contents, a page reference or a chapter CFI.
+pub enum Root<'a> {
     Epub(Publication<'a, 'a>),
     Pdf(PageTree<'a, 'a>),
 }
@@ -331,6 +333,11 @@ impl<P, G> Reader<P, G> {
 
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    pub fn root<'a>(&mut self, content: &'a Content<'_>, now: u64) -> Option<&'a Root<'a>> {
+        (self.ready(now) && self.session().instance() == Some(content.document.instance))
+            .then_some(&content.root)
     }
 
     pub fn reserved(&self) -> Reservation {

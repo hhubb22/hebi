@@ -1,8 +1,47 @@
 # Web 宿主示例
 
-用无头浏览器验证两件事。缩窄视口后，隔离章节中的锚点仍命中同一段文字。Worker 将 [Rust 绘制的像素](cpu-raster.md)交给 Canvas 后，所有缓冲都能归还。
+## 打开本地文件
 
-## 运行示例
+从仓库根目录运行下面两条命令，使用[固定 Rust 工具链](../CONTRIBUTING.md#本地开发)和 Node.js 24.22.2。手动阅读不需要 npm 或 Playwright。
+
+```sh
+cargo build --locked --release --target wasm32-unknown-unknown --target-dir target --example web_reader
+node examples/web/serve.mjs
+```
+
+用 Chromium 或 Edge 打开 `http://127.0.0.1:4173/`，选择或拖入一本书。没有样书时可打开仓库自带的 [controls.pdf](../tests/fixtures/ocr/controls.pdf)。点「下一页」，搜索 `Native heading`，点「高亮」。看到「高亮已保存」后刷新，重新选择同一文件，应回到第 2 页，标题有一条黄色高亮。下方扫描图中的文字无法直接搜索，浏览器没有调用 [OCR](desktop-ocr.md)。用 Ctrl+C 停止服务。
+
+- EPUB 在「目录」中按线性阅读顺序列出各章，一章一个可滚动区域。选中文字后点「高亮」，用 − / + 改字号。RTL 书的下一章在左侧，左箭头前进，右箭头后退，正文不强制竖排。
+- PDF 可点击单个字形，或查找本页文字并选中首处匹配，区分大小写，忽略普通空格。可缩放到适配大小的 50% 至 200%，每次顺时针旋转 90°。绿色表示当前选区，黄色表示高亮。
+- [本地服务](../examples/web/serve.mjs)只返回固定资源。原件不上传、不修改。进度和批注由当前浏览器的 [IndexedDB](sidecar.md) 保存，按来源、文件名和内容摘要区分。更换端口、改名、修改文件或清除站点数据后不能恢复原记录。多窗口打开同一文件时只由最后取得写入权的窗口记录进度；同时标记同一处时保留先提交的一条并提示冲突。
+
+此示例只读公开文件，限制为 32 MiB、最多 4096 个章节或页面。EPUB 使用[静态 XHTML](epub-static.md)和隔离 iframe，不加载出版物脚本、外部样式表、图片或书内字体；进度定位到章节，高亮另存源范围。PDF 使用[简单字体文本层](pdf-glyphs.md)和[页面合成](pdf-graphics.md)，不调用浏览器 PDF 查看器。单页按最多 256 行一块绘制，在高分屏上按约 800 万像素和单边 8192 像素限制采样密度。无法打开时先核对输入范围、WASM 构建和浏览器站点存储权限。
+
+## 浏览器复验
+
+先构建上述 `web_reader`，无需启动固定端口服务。需要 Python 3.10+ 和 Playwright Core。以下命令安装默认的 Chromium Headless Shell；如已有 Edge，可跳过第二条并设置环境变量 `HEBI_BROWSER=msedge`。第一组测试使用仓库自带的两份输入；最后两条另需按[样例说明](m1-fixtures.md)放置外部原件。
+
+```sh
+npm install --prefix target/web-test --ignore-scripts --no-audit --no-fund playwright-core@1.64.1
+node target/web-test/node_modules/playwright-core/cli.js install chromium --only-shell
+python -B scripts/verify_m1.py --host web --driver node examples/web/reading.mjs
+python -B scripts/verify_m1.py --case rtl --host web --driver node examples/web/reading.mjs
+python -B scripts/verify_m1.py --case offset --host web --driver node examples/web/reading.mjs
+```
+
+[驱动](../examples/web/reading.mjs)为每例启动临时回环服务和新浏览器上下文。各例都应返回 `status: pass` 且退出码为 0。`frameSha256` 取自实际截图。可将 `HEBI_SCREENSHOTS` 设为已存在的目录保留截图。`firstPaintMs` 从发送 Open 算到首次显示确认和进度事务返回，包含 WASM 实例化和读文件，不是物理屏幕耗时。
+
+Linux Chromium 156.0.8078.4 和 Windows Edge 159.0.4402.55 均通过下列四例。仅覆盖 Web 宿主，不能据此判断 WebView2、WKWebView 或移动设备已通过。
+
+| 输入 | 检查结果 |
+| --- | --- |
+| `rtl` | 横排，槽位从左到右为 4、3、2、1。按顺序阅读 1→2→3→4，目录回第 3 章。改字号、缩窄视口、延迟加载测试字体和刷新重开后核对 5 个源范围，`third` 的高亮仍只有一条。 |
+| `offset` | 文件头 656，逻辑偏移 4248，物理偏移 4904。选中 `PDF 2.0`，缩放、旋转、切换到 DPR 2、重开后核对高亮与 5 个字形范围。 |
+| `mini`、`multipage` | 分别核对跨行内节点的 `Blue moon` 和前后翻页的页对象 3→4→3，首尾按钮不可越界。 |
+
+[阅读界面](../examples/web/book.js)只接收当前打开实例和布局帧的结果。[章节适配器](../examples/web/chapter.js)用独立消息通道和 [CFI 映射](epub-cfi.md)交接选区。[Worker](../examples/web/book-worker.js)串行调用 [Rust 阅读会话](../examples/web/reading.rs)，像素只从 WASM 复制并转移给主线程。经两次动画帧回调确认显示后才保存当前位置。驱动另测损坏输入、旧通道、双窗口冲突、在途关闭和快速连续变换。正常关闭检查会话预留归零；强制终止时销毁独立 Worker 和 WASM 实例，不能从已销毁的实例读取计数。
+
+## 单独运行桥接探针
 
 从仓库根目录运行。需要 [Rust 工具链](../CONTRIBUTING.md#本地开发)、Node.js、npm 和已安装的 Microsoft Edge。Playwright Core 只装在构建目录中。运行器在回环地址的临时端口提供五个固定资源，结束时关闭浏览器和服务。已安装 Google Chrome 时也可设置环境变量 `HEBI_BROWSER=chrome`。
 

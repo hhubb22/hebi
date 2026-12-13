@@ -61,19 +61,19 @@ export function transact(db, scope, authorize, apply) {
   });
 }
 
-// ABI of examples/sidecar.rs. Only the test commands and small results are
-// JSON; the durable image stays opaque, including all 64-bit coordinates.
-export function applyProbe(api, command, previous = new Uint8Array()) {
+// Shared WASM ABI: JSON envelope followed by opaque book, journal or pixel
+// bytes. Persistent locators never round-trip through JS numbers.
+export function exchange(api, command, previous = new Uint8Array()) {
   const request = new TextEncoder().encode(JSON.stringify(command));
   const size = request.length + previous.length;
   const ptr = api.hebi_buffer(size);
-  if (!ptr) throw Error("sidecar request too large");
+  if (!ptr) throw Error("request too large");
   const input = new Uint8Array(api.memory.buffer, ptr, size);
   input.set(request);
   input.set(previous, request.length);
   const length = api.hebi_apply(request.length);
   const output = api.hebi_buffer(length);
-  if (!output || length < 4) throw Error("invalid sidecar response");
+  if (!output || length < 4) throw Error("invalid WASM response");
   const bytes = new Uint8Array(api.memory.buffer, output, length);
   const end = 4 + new DataView(bytes.buffer, output).getUint32(0, true);
   const reply = JSON.parse(new TextDecoder().decode(bytes.subarray(4, end)));

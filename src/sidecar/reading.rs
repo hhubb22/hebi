@@ -214,6 +214,11 @@ impl SaveQueue {
         self.current.get(note_id).map(|note| note.state)
     }
 
+    /// Active highlights only, not deleted notes or superseded versions.
+    pub fn note_ids(&self) -> impl Iterator<Item = &str> {
+        self.current.keys().map(String::as_str)
+    }
+
     fn show(&mut self, op: &Operation, state: SaveState) {
         match &op.change {
             Change::Put { locator, .. } => {

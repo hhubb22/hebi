@@ -39,10 +39,12 @@ EPUB 的 `occurrence` 是从 0 起的 spine 序号；`start/end` 从 `<html>` �
 
 ## 接入宿主
 
-下列命令中的 `WEB_DRIVER` 指向实际适配器，另外两条使用适配器已归档的 UTF-8 JSON 结果数组。仓库当前没有交付这些真实阅读结果。`--driver` 必须放最后，可跟命令参数。
+按 [Web 宿主说明](web-host.md#浏览器复验)构建 WASM 并准备浏览器。[Web 驱动](../examples/web/reading.mjs)已覆盖 `mini`、`multipage`、`rtl` 和 `offset`，不能用它宣称九份主样例全部通过。下方最后两条演示如何校验宿主另行归档的 UTF-8 JSON 结果数组，仓库不附带这些结果。`--driver` 必须放最后，可跟命令参数。
 
 ```sh
-python -B scripts/verify_m1.py --case offset --host web --driver "$WEB_DRIVER"
+python -B scripts/verify_m1.py --host web --driver node examples/web/reading.mjs
+python -B scripts/verify_m1.py --case rtl --host web --driver node examples/web/reading.mjs
+python -B scripts/verify_m1.py --case offset --host web --driver node examples/web/reading.mjs
 python -B scripts/verify_m1.py --external --host ios --results ios.json
 python -B scripts/verify_m1.py --external --host desktop --results desktop.json
 ```
@@ -74,6 +76,6 @@ print(json.dumps(dict(case=r["case"], host=r["host"], sha256=hashlib.sha256(data
 | PDF Type1 / TrueType | [字体对照与授权](pdf-fonts.md)使用 Bitstream Charter 和 Liberation Sans。另测三份未嵌入 Helvetica 的主样例，按文档给定的宽度推进。 |
 | 过滤链 | [PDF 流测试](../tests/pdf_streams.rs)使用合成数据，不含外部出版物。 |
 | PDF Standard | [R6 授权对照](pdf-standard.md)使用自建 CC0-1.0 的 `page-r6.pdf` 和 `objects-r6.pdf`。内容和角色凭据均为公开合成数据。 |
-| 扫描与混合页 | OCR 另需原创或许可明确的 Gray8 裁片、混合页、标签和模型授权，仓库暂未提供。 |
+| 扫描与混合页 | [裁片和混合页对照](../tests/fixtures/ocr/)取自美国《Federal Register》公开扫描件。[离线 OCR](desktop-ocr.md)列出标签、模型许可和断网复测步骤；模型需另行安装。 |
 | 出版物脚本 | [原创回环测试文档](../examples/web/script-document.js)仅供[隔离测试](web-host.md#出版物脚本隔离测试)，不能替代获准运行脚本的出版物。 |
 | 面板配置 | 实测时需登记获准使用的设备、固件、分辨率、波形、对齐和电源。仓库不分发固件。 |
