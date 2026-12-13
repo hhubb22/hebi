@@ -174,11 +174,11 @@ fn png_rows(data: &mut Vec<u8>, width: usize, cancel: &Cancellation) -> Result<(
     if width == 0 || width >= data.len() || !data.len().is_multiple_of(width + 1) {
         return Err(Error::Invalid);
     }
-    let mut out = 0;
+    let mut out = 0usize;
     for row in (0..data.len()).step_by(width + 1) {
         let filter = data[row];
         for x in 0..width {
-            if out % 8192 == 0 {
+            if out.is_multiple_of(8192) {
                 cancel.check()?;
             }
             let left = if x == 0 { 0 } else { data[out - 1] };
@@ -187,7 +187,7 @@ fn png_rows(data: &mut Vec<u8>, width: usize, cancel: &Cancellation) -> Result<(
                 0 => 0,
                 1 => left,
                 2 => up,
-                3 => ((left as u16 + up as u16) / 2) as u8,
+                3 => u8::midpoint(left, up),
                 4 => {
                     let corner = if row == 0 || x == 0 {
                         0

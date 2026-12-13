@@ -78,7 +78,7 @@ fn present(pager: &mut Pager<'_>, access: Access<'_>, c: &Cancellation) {
 }
 
 fn center(r: Rect) -> [f64; 2] {
-    std::array::from_fn(|i| (r.min[i] + r.max[i]) / 2.)
+    std::array::from_fn(|i| f64::midpoint(r.min[i], r.max[i]))
 }
 
 fn pixels(view: &PageView, [w, h]: [u32; 2]) -> Vec<u8> {

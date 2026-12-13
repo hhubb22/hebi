@@ -121,7 +121,7 @@ fn epub<const G: bool>(mut d: Display<G>, input: Vec<u8>, n: usize, rtl: bool) {
         let start = cpu();
         let page = &pager.view(a).unwrap().hit_geometry().unwrap().pages[0];
         let cell = page.cells[i % page.cells.len()].bounds;
-        let point = std::array::from_fn(|j| (cell.min[j] + cell.max[j]) / 2.);
+        let point = std::array::from_fn(|j| f64::midpoint(cell.min[j], cell.max[j]));
         let bounds = decode(|| {
             let hit = pager.hit_test(a, point, c).unwrap().unwrap();
             pager.project(a, &hit, c).unwrap()
@@ -265,7 +265,7 @@ fn pdf<const G: bool>(mut d: Display<G>, n: usize) {
         let start = cpu();
         let j = range.start + i % range.len();
         let quad: Quad = text.glyphs()[j].quad.map(|p| viewport.to_tile(p, [0; 2]));
-        let center = std::array::from_fn(|k| (quad[0][k] + quad[2][k]) / 2.);
+        let center = std::array::from_fn(|k| f64::midpoint(quad[0][k], quad[2][k]));
         assert_eq!(text.hit_test(viewport.to_user(center, [0; 2])), Some(j));
         let ticket = d.present(&view, Some(quad), Step::Highlight(start));
         assert_eq!(ticket, view.displayed().unwrap().id);

@@ -108,7 +108,7 @@ fn stream_file(hybrid: bool, index: u8) -> MemorySource {
     rows[21..23].copy_from_slice(&(xref as u16).to_be_bytes());
     let mut filtered = Vec::new();
     for (i, byte) in rows.iter().enumerate() {
-        if i % 5 == 0 {
+        if i.is_multiple_of(5) {
             filtered.push(2)
         }
         filtered.push(byte.wrapping_sub(if i < 5 { 0 } else { rows[i - 5] }));
