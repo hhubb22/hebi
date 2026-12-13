@@ -13,11 +13,11 @@
   <header>
     <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M2 4q8 0 13 5v20Q9 24 2 24zm28 0q-8 0-13 5v20q6-5 13-5z"/><path fill="#c16b3d" d="M22 2h5v13l-2.5-2-2.5 2z"/></svg>Hebi</div>
     <input type="file" id="file" accept=".epub,.pdf" hidden>
-    <button id="contents" class="reading" aria-expanded="false" aria-controls="toc"><svg viewBox="0 0 24 24"><path d="M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11"/></svg>目录</button>
-    <div id="title"></div>
+    <button id="contents" class="reading" aria-expanded="false" aria-controls="toc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11"/></svg>目录</button>
+    <h1 id="title" class="reading"></h1>
     <span id="privacy">本地阅读</span>
-    <button id="another" class="reading" aria-label="打开其他文件" title="打开其他文件"><svg viewBox="0 0 24 24"><path d="M3 18V5h7l2 3h8v3M3 19l3-8h16l-3 8Z"/></svg></button>
-    <button id="close" aria-label="关闭文档" title="关闭文档"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    <button id="another" class="reading" aria-label="打开其他文件" title="打开其他文件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18V5h7l2 3h8v3M3 19l3-8h16l-3 8Z"/></svg></button>
+    <button id="close" aria-label="关闭文档" title="关闭文档"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
   </header>
   <main>
     <section id="welcome">
@@ -33,22 +33,24 @@
           <path d="M46 54q34 1 58 21M43 66q30 0 60 19M41 78q21 0 38 7M108 27l5 13m16-27-4 22m20-11-8 13" stroke-width="1.6" fill="none"/>
         </g>
       </svg>
-      <h1 id="headline" aria-live="polite">打开一本书</h1>
-      <p id="hint">将 EPUB 或 PDF 拖到这里，或从设备中选择。</p>
+      <div id="welcome-status" role="status" aria-live="polite" aria-atomic="true">
+        <h1 id="headline">打开一本书</h1>
+        <p id="hint">将 EPUB 或 PDF 拖到这里，或从设备中选择。</p>
+      </div>
       <button id="open">选择文件</button>
       <small id="local">文件不会上传，进度和高亮仅保存在此浏览器中。</small>
     </section>
     <section id="reader" class="reading">
       <div id="tools">
-        <form id="find" class="pdf"><input id="query" type="search" aria-label="查找本页文字" placeholder="查找本页文字"><button aria-label="查找"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg></button></form>
-        <div class="stepper"><button id="less" aria-label="减小">−</button><output id="size"></output><button id="more" aria-label="增大">+</button></div>
-        <button id="rotate" class="pdf" aria-label="顺时针旋转" title="顺时针旋转"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 7M20 5v6h-6"/></svg></button>
-        <button id="mark" disabled><svg viewBox="0 0 24 24"><path d="M8 13 18 3l4 4-10 10Zm1 2-5 4h5l2-3M3 22h16"/></svg>高亮</button>
+        <form id="find" class="pdf"><input id="query" type="search" aria-label="查找本页文字" placeholder="查找本页文字"><button aria-label="查找"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg></button></form>
+        <div class="stepper"><button id="less" aria-label="减小">−</button><output id="size" aria-label="当前字号"></output><button id="more" aria-label="增大">+</button></div>
+        <button id="rotate" class="pdf" aria-label="顺时针旋转" title="顺时针旋转"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 7M20 5v6h-6"/></svg></button>
+        <button id="mark" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 13 18 3l4 4-10 10Zm1 2-5 4h5l2-3M3 22h16"/></svg>高亮</button>
       </div>
       <div id="stage"></div>
       <footer>
         <div id="stats"></div>
-        <div id="turn"><button id="prev" aria-label="上一页"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>上一页</button><output id="position"></output><button id="next" aria-label="下一页">下一页<svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></div>
+        <div id="turn"><button id="prev" aria-label="上一页"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>上一页</button><output id="position" aria-label="阅读进度"></output><button id="next" aria-label="下一页">下一页<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button></div>
         <div id="notice" role="status"></div>
       </footer>
     </section>
