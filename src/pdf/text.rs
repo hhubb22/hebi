@@ -7,7 +7,7 @@ mod structure;
 pub use fields::{Annotation, Destination, DocumentInfo, Outline, Xyz};
 pub use structure::{StructureElement, StructureKid, StructureTree};
 
-use super::pages::{Object, reference};
+use super::pages::Object;
 use super::{Bootstrap, Budget, Cancellation, Cursor, Dict, Error, ObjectRef, Result, space};
 use std::collections::BTreeSet;
 
@@ -172,7 +172,7 @@ impl TextString {
 fn optional_ref(dict: &Dict<'_>, key: &[u8]) -> Result<Option<ObjectRef>> {
     dict.get(key)
         .filter(|v| *v != b"null")
-        .map(|v| reference(&mut Cursor(v)))
+        .map(|v| Cursor(v).reference())
         .transpose()
 }
 

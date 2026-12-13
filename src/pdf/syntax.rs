@@ -1,6 +1,6 @@
 //! Token boundaries for bootstrap dictionaries. Skip unknown values as complete
 //! objects so nested keys, strings and comments cannot shadow trailer fields.
-use super::{Error, Result};
+use super::{Error, ObjectRef, Result};
 use std::collections::BTreeMap;
 
 pub(super) fn space(c: u8) -> bool {
@@ -9,6 +9,29 @@ pub(super) fn space(c: u8) -> bool {
 fn delimiter(c: u8) -> bool {
     space(c) || b"()<>[]{}/%".contains(&c)
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ParseError {
+    Incomplete,
+    Error(Error),
+}
+
+impl ParseError {
+    pub(super) fn into_error(self) -> Error {
+        match self {
+            Self::Incomplete => Error::Invalid,
+            Self::Error(error) => error,
+        }
+    }
+}
+
+impl From<Error> for ParseError {
+    fn from(error: Error) -> Self {
+        Self::Error(error)
+    }
+}
+
+type ParseResult<T> = std::result::Result<T, ParseError>;
 
 #[derive(Clone, Copy)]
 pub(super) struct Cursor<'a>(pub &'a [u8]);
@@ -39,16 +62,16 @@ impl<'a> Cursor<'a> {
             false
         }
     }
-    pub fn token(&mut self) -> Result<&'a [u8]> {
+    pub(super) fn token_partial(&mut self, eof: bool) -> ParseResult<&'a [u8]> {
         self.skip();
         let start = self.0;
-        let first = *start.first().ok_or(Error::Invalid)?;
+        let first = *start.first().ok_or(ParseError::Incomplete)?;
         let n = match first {
             b'(' => {
                 let mut depth = 1;
                 let mut i = 1;
                 while depth != 0 {
-                    match start.get(i).ok_or(Error::Invalid)? {
+                    match start.get(i).ok_or(ParseError::Incomplete)? {
                         b'\\' => i += 1,
                         b'(' => depth += 1,
                         b')' => depth -= 1,
@@ -63,45 +86,73 @@ impl<'a> Cursor<'a> {
                 start
                     .iter()
                     .position(|c| *c == b'>')
-                    .ok_or(Error::Invalid)?
+                    .ok_or(ParseError::Incomplete)?
                     + 1
             }
             b'>' if start.starts_with(b">>") => 2,
+            b'>' if !eof && start.len() == 1 => return Err(ParseError::Incomplete),
             _ if delimiter(first) && first != b'/' => 1,
-            _ => 1 + start[1..].iter().take_while(|&&c| !delimiter(c)).count(),
+            _ => {
+                let n = 1 + start[1..].iter().take_while(|&&c| !delimiter(c)).count();
+                if !eof && n == start.len() {
+                    return Err(ParseError::Incomplete);
+                }
+                n
+            }
         };
         self.0 = &start[n..];
         Ok(&start[..n])
     }
-    pub fn number(&mut self) -> Result<u64> {
-        std::str::from_utf8(self.token()?)
-            .map_err(|_| Error::Invalid)?
-            .parse()
-            .map_err(|_| Error::Invalid)
+    pub fn token(&mut self) -> Result<&'a [u8]> {
+        self.token_partial(true).map_err(ParseError::into_error)
     }
-    pub fn expect(&mut self, token: &[u8]) -> Result<()> {
-        if self.token()? == token {
+    pub(super) fn number_partial(&mut self, eof: bool) -> ParseResult<u64> {
+        std::str::from_utf8(self.token_partial(eof)?)
+            .map_err(|_| ParseError::Error(Error::Invalid))?
+            .parse()
+            .map_err(|_| ParseError::Error(Error::Invalid))
+    }
+    pub fn number(&mut self) -> Result<u64> {
+        self.number_partial(true).map_err(ParseError::into_error)
+    }
+    pub(super) fn expect_partial(&mut self, token: &[u8], eof: bool) -> ParseResult<()> {
+        if self.token_partial(eof)? == token {
             Ok(())
         } else {
-            Err(Error::Invalid)
+            Err(ParseError::Error(Error::Invalid))
         }
+    }
+    pub fn expect(&mut self, token: &[u8]) -> Result<()> {
+        self.expect_partial(token, true)
+            .map_err(ParseError::into_error)
+    }
+    pub(super) fn stream_eol_partial(&mut self, eof: bool) -> ParseResult<()> {
+        if self.consume(b"\r\n") || self.consume(b"\n") {
+            Ok(())
+        } else if !eof && (self.0.is_empty() || self.0 == b"\r") {
+            Err(ParseError::Incomplete)
+        } else {
+            Err(ParseError::Error(Error::Invalid))
+        }
+    }
+    pub fn reference(&mut self) -> Result<ObjectRef> {
+        let id = (self.number()?.try_into()?, self.number()?.try_into()?);
+        self.expect(b"R")?;
+        Ok(id)
     }
     /// Only one LF or CRLF follows the stream keyword. Whitespace after
     /// this delimiter belongs to the stream, including any leading NULs.
     pub fn stream_eol(&mut self) -> Result<()> {
-        if self.consume(b"\r\n") || self.consume(b"\n") {
-            Ok(())
-        } else {
-            Err(Error::Invalid)
-        }
+        self.stream_eol_partial(true)
+            .map_err(ParseError::into_error)
     }
-    pub(super) fn value(&mut self, depth: u8) -> Result<&'a [u8]> {
+    pub(super) fn value_partial(&mut self, depth: u8, eof: bool) -> ParseResult<&'a [u8]> {
         if depth >= 32 {
-            return Err(Error::Limit);
+            return Err(ParseError::Error(Error::Limit));
         }
         self.skip();
         let start = self.0;
-        match self.token()? {
+        match self.token_partial(eof)? {
             open @ (b"<<" | b"[") => {
                 let end: &[u8] = if open == b"<<" { b">>" } else { b"]" };
                 loop {
@@ -109,19 +160,32 @@ impl<'a> Cursor<'a> {
                     if self.consume(end) {
                         break;
                     }
-                    self.value(depth + 1)?;
+                    if !eof && (self.0.is_empty() || (end == b">>" && self.0 == b">")) {
+                        return Err(ParseError::Incomplete);
+                    }
+                    self.value_partial(depth + 1, eof)?;
                 }
             }
-            b">>" | b"]" => return Err(Error::Invalid),
+            b">>" | b"]" => return Err(ParseError::Error(Error::Invalid)),
             n if n[0].is_ascii_digit() => {
                 let mut look = *self;
-                if look.number().is_ok() && look.expect(b"R").is_ok() {
-                    *self = look;
+                match look.number_partial(eof) {
+                    Ok(_) => match look.expect_partial(b"R", eof) {
+                        Ok(()) => *self = look,
+                        Err(ParseError::Incomplete) if !eof => return Err(ParseError::Incomplete),
+                        Err(_) => (),
+                    },
+                    Err(ParseError::Incomplete) if !eof => return Err(ParseError::Incomplete),
+                    Err(_) => (),
                 }
             }
             _ => (),
         }
         Ok(&start[..start.len() - self.0.len()])
+    }
+    pub(super) fn value(&mut self, depth: u8) -> Result<&'a [u8]> {
+        self.value_partial(depth, true)
+            .map_err(ParseError::into_error)
     }
     pub fn dict(&mut self) -> Result<Dict<'a>> {
         self.expect(b"<<")?;
@@ -178,5 +242,39 @@ impl<'a> Dict<'a> {
             }
             out.push(input.number()?);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_parses_valid_and_consecutive_refs() {
+        assert_eq!(Cursor(b"12 0 R").reference(), Ok((12, 0)));
+        assert_eq!(
+            Cursor(b"  % comment\n4294967295 65535 R").reference(),
+            Ok((u32::MAX, u16::MAX))
+        );
+
+        let mut cursor = Cursor(b"3 0 R 4 1 R]");
+        assert_eq!(cursor.reference(), Ok((3, 0)));
+        assert_eq!(cursor.reference(), Ok((4, 1)));
+        assert_eq!(cursor.0, b"]");
+    }
+
+    #[test]
+    fn reference_rejects_missing_or_invalid_tokens() {
+        assert_eq!(Cursor(b"12 0").reference(), Err(Error::Invalid));
+        assert_eq!(Cursor(b"12 0 obj").reference(), Err(Error::Invalid));
+        assert_eq!(Cursor(b"12 R").reference(), Err(Error::Invalid));
+        assert_eq!(Cursor(b"abc 0 R").reference(), Err(Error::Invalid));
+        assert_eq!(Cursor(b"").reference(), Err(Error::Invalid));
+    }
+
+    #[test]
+    fn reference_maps_integer_overflow_to_bounds() {
+        assert_eq!(Cursor(b"4294967296 0 R").reference(), Err(Error::Bounds));
+        assert_eq!(Cursor(b"1 65536 R").reference(), Err(Error::Bounds));
     }
 }

@@ -1,4 +1,3 @@
-use flate2::{Compression, write::DeflateEncoder};
 use hebi::{
     access::{AccessError, AccessLease, Grant, Operation, Policy, Provider, Reply},
     epub::{
@@ -9,7 +8,7 @@ use hebi::{
     session::{Event, InstanceId, Notice, Outcome, Session},
     source::{ByteSource, Cancellation, MemorySource, ReadError},
 };
-use std::{cell::RefCell, io::Write, ops::Range};
+use std::{cell::RefCell, ops::Range};
 
 const XML: &str = "META-INF/container.xml";
 const CHAPTER: &str = "EPUB/chapter.xhtml";
@@ -45,9 +44,7 @@ fn archive(members: &[(&str, &[u8])], wide: bool) -> Vec<u8> {
         let compressed = index > 0;
         let zip64 = wide && compressed;
         let packed = if compressed {
-            let mut deflater = DeflateEncoder::new(Vec::new(), Compression::default());
-            deflater.write_all(bytes).unwrap();
-            deflater.finish().unwrap()
+            miniz_oxide::deflate::compress_to_vec(bytes, 6)
         } else {
             bytes.to_vec()
         };
@@ -458,9 +455,7 @@ fn coalesced_reads_and_eof_tail_reuse() {
 #[test]
 fn oversized_extra_field_falls_back_to_two_reads_and_validates() {
     let payload = b"chapter body with oversized extra field".as_slice();
-    let mut deflater = DeflateEncoder::new(Vec::new(), Compression::default());
-    deflater.write_all(payload).unwrap();
-    let packed = deflater.finish().unwrap();
+    let packed = miniz_oxide::deflate::compress_to_vec(payload, 6);
     let crc = crc32fast::hash(payload);
 
     // Build a ZIP64 archive with a data descriptor and a 300-byte local extra field (> 256 slack).
@@ -482,9 +477,7 @@ fn oversized_extra_field_falls_back_to_two_reads_and_validates() {
         } else if big_extra {
             packed.clone()
         } else {
-            let mut d = DeflateEncoder::new(Vec::new(), Compression::default());
-            d.write_all(bytes).unwrap();
-            d.finish().unwrap()
+            miniz_oxide::deflate::compress_to_vec(bytes, 6)
         };
         let member_crc = if big_extra {
             crc
@@ -632,9 +625,7 @@ fn oversized_extra_field_falls_back_to_two_reads_and_validates() {
 #[test]
 fn repeat_member_read_uses_cached_payload_range_without_slack() {
     let payload = b"repeatedly read chapter content".as_slice();
-    let mut deflater = DeflateEncoder::new(Vec::new(), Compression::default());
-    deflater.write_all(payload).unwrap();
-    let packed_len = deflater.finish().unwrap().len() as u64;
+    let packed_len = miniz_oxide::deflate::compress_to_vec(payload, 6).len() as u64;
     let cancel = Cancellation::default();
 
     for wide in [false, true] {

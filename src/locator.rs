@@ -139,12 +139,7 @@ impl Identity {
 
 impl EpubPoint {
     fn valid(&self) -> bool {
-        !self.resource.is_empty()
-            && !self.resource.contains('\\')
-            && !self
-                .resource
-                .split('/')
-                .any(|s| matches!(s, "" | "." | ".."))
+        crate::epub::is_valid_relative_path(&self.resource)
     }
 }
 

@@ -287,3 +287,138 @@ fn only_approved_crop_reaches_ocr_and_result_needs_a_live_lease() {
         Err(AccessError::Revoked)
     );
 }
+
+struct RecordingOcr(Vec<Region>);
+impl OfflineOcr for RecordingOcr {
+    type Output = Region;
+    type Job = std::future::Ready<Result<Self::Output, AccessError>>;
+    fn submit(&mut self, input: OcrInput) -> Self::Job {
+        self.0.push(input.region);
+        std::future::ready(Ok(input.region))
+    }
+}
+
+#[test]
+fn empty_ocr_regions_rejects_all_requests() {
+    let mut s = Session::default();
+    open(&mut s);
+    let mut g = grant();
+    g.ocr_regions.clear();
+    let lease = unlock(&mut s, policy(), g);
+    let page = lease
+        .decode(&s, 1, || GrayPage {
+            page: 2,
+            raster: 8,
+            width: 4,
+            height: 3,
+            pixels: (0..12).collect(),
+        })
+        .unwrap();
+    let mut ocr = RecordingOcr(Vec::new());
+    assert_eq!(
+        lease.recognize(&s, 1, &page, CROP, &mut ocr).err(),
+        Some(AccessError::Denied)
+    );
+    assert!(ocr.0.is_empty());
+}
+
+#[test]
+fn duplicate_ocr_regions_in_grant_still_authorize_exact_match() {
+    let mut s = Session::default();
+    open(&mut s);
+    let mut g = grant();
+    g.ocr_regions = vec![CROP, CROP, CROP];
+    let lease = unlock(&mut s, policy(), g);
+    let page = lease
+        .decode(&s, 1, || GrayPage {
+            page: 2,
+            raster: 8,
+            width: 4,
+            height: 3,
+            pixels: (0..12).collect(),
+        })
+        .unwrap();
+    let mut local = LocalModel(0);
+    let text = finish(lease.recognize(&s, 2, &page, CROP, &mut local).unwrap()).unwrap();
+    assert_eq!(local.0, 1);
+    lease
+        .deliver(&s, 2, &text, Destination::Index, |v| assert_eq!(*v, "text"))
+        .unwrap();
+    assert_eq!(
+        lease
+            .recognize(&s, 2, &page, Region { x: 0, ..CROP }, &mut local)
+            .err(),
+        Some(AccessError::Denied)
+    );
+}
+
+#[test]
+fn many_distinct_ocr_regions_authorize_and_reject_accurately() {
+    let mut s = Session::default();
+    open(&mut s);
+    let count = 512usize;
+    let regions: Vec<Region> = (0..count)
+        .map(|i| Region {
+            page: 2,
+            raster: 8,
+            x: i,
+            y: 0,
+            width: 1,
+            height: 1,
+        })
+        .collect();
+    let out_of_bounds = Region {
+        page: 2,
+        raster: 8,
+        x: count,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    let mut g = grant();
+    g.ocr_regions = regions.clone();
+    g.ocr_regions.push(out_of_bounds);
+    let lease = unlock(&mut s, policy(), g);
+    let page = lease
+        .decode(&s, 1, || GrayPage {
+            page: 2,
+            raster: 8,
+            width: count,
+            height: 1,
+            pixels: vec![7u8; count],
+        })
+        .unwrap();
+    let mut ocr = RecordingOcr(Vec::new());
+    for &region in &regions {
+        let matched = finish(lease.recognize(&s, 2, &page, region, &mut ocr).unwrap()).unwrap();
+        lease
+            .deliver(&s, 2, &matched, Destination::Index, |v| {
+                assert_eq!(*v, region)
+            })
+            .unwrap();
+    }
+    assert_eq!(ocr.0.len(), count);
+    assert_eq!(
+        lease
+            .recognize(
+                &s,
+                2,
+                &page,
+                Region {
+                    page: 2,
+                    raster: 8,
+                    x: 0,
+                    y: 0,
+                    width: 2,
+                    height: 1,
+                },
+                &mut ocr,
+            )
+            .err(),
+        Some(AccessError::Denied)
+    );
+    assert_eq!(
+        lease.recognize(&s, 2, &page, out_of_bounds, &mut ocr).err(),
+        Some(AccessError::InvalidRegion)
+    );
+}
