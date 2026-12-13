@@ -31,7 +31,7 @@ body:not([data-format]) .reading, [data-format] #welcome, [data-format] #privacy
 .stepper, #find { background: #fffefa; border-radius: 7px; border: 1px solid var(--edge); height: 36px; }
 .stepper button { font-size: 20px; height: 34px; min-height: 0; }
 #size { font-size: 13px; min-width: 49px; text-align: center; font-variant-numeric: tabular-nums; }
-#find input { border: 0; background: transparent; width: 148px; min-width: 0; padding-left: 11px; font-size: 14px; }
+#find input { border: 0; background: transparent; width: 148px; min-width: 0; height: 100%; min-height: 24px; padding-left: 11px; font-size: 14px; }
 #find button { padding: 6px 8px; }
 #mark { background: #ffe7ab; color: #62471b; }
 #mark:enabled:hover { background: #f9cf71; }
@@ -54,10 +54,10 @@ footer { justify-content: space-between; border-top: 1px solid var(--edge); }
 #toc { position: absolute; top: 0; left: 0; bottom: 0; background: var(--paper); z-index: 1; width: min(320px, 85vw); box-shadow: 4px 6px 17px #272b2215; padding: 22px; overflow-y: auto; }
 #toc button { width: 100%; justify-content: flex-start; margin-bottom: 6px; padding: 12px; white-space: normal; overflow-wrap: anywhere; }
 #toc [aria-current=true] { background: #e5eee6; font-weight: bold; }
-#outline { margin-top: 18px; border-top: 1px solid var(--edge); padding: 18px 0; font-size: 13px; color: #69736b; }
-#outline button { color: var(--green); margin: 6px 0 0; unicode-bidi: isolate; }
+#outline, #annotations { margin-top: 18px; border-top: 1px solid var(--edge); padding: 18px 0; font-size: 13px; color: #69736b; }
+#outline button, #annotations button { color: var(--green); margin: 6px 0 0; unicode-bidi: isolate; }
 #destination { position: absolute; width: 10px; height: 10px; border-radius: 50%; background: #bd542a; box-shadow: 0 0 0 5px #bd542a35; transform: translate(-50%,-50%); pointer-events: none; }
-#page .region { position: absolute; background: transparent; min-height: 0; padding: 0; border-radius: 0; }
+#page .region { position: absolute; background: transparent; min-width: 24px; min-height: 24px; padding: 0; border-radius: 0; }
 #page .region:is(:hover,:focus-visible) { box-shadow: inset 0 0 0 2px #26574599; }
 #detail { position: absolute; bottom: 16%; left: 50%; transform: translateX(-50%); width: min(340px,90%); max-height: 42%; overflow: auto; padding: 16px 20px; border: 1px solid var(--edge); border-radius: 10px; background: var(--paper); box-shadow: 0 6px 24px #12251c24; overflow-wrap: anywhere; }
 #detail button { float: right; margin: -8px -12px 0 0; font-size: 21px; }

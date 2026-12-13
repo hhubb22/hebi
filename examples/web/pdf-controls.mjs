@@ -170,6 +170,122 @@ async function geometry(page) {
   await page.click("#close");
 }
 
+function annotatedPdf() {
+  const s1 = "BT /F1 18 Tf 20 160 Td (First page) Tj ET\n";
+  const s2 = "BT /F1 18 Tf 20 160 Td (Second page) Tj ET\n";
+  const ap = "1 1 0 rg 0 0 10 10 re f\n";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 240] /Resources << /Font << /F1 7 0 R >> >> /Contents 5 0 R /Annots [8 0 R 9 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 240] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>",
+    `<< /Length ${s1.length} >>\nstream\n${s1}endstream`,
+    `<< /Length ${s2.length} >>\nstream\n${s2}endstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Type /Annot /Subtype /Highlight /Rect [20 150 90 176] /QuadPoints [20 176 90 176 90 166 20 166 20 160 80 160 80 150 20 150] /Contents (Multi-quad note) /AP << /N 10 0 R >> >>",
+    "<< /Type /Annot /Subtype /Highlight /Rect [2 2 10 10] /QuadPoints [2 10 10 10 10 2 2 2] /Contents (Tiny corner note) /AP << /N 10 0 R >> >>",
+    `<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length ${ap.length} >>\nstream\n${ap}endstream`,
+  ];
+  let pdf = "%PDF-1.4\n% Hebi CC0\n";
+  let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 0; i < objects.length; i++) {
+    xref += `${String(pdf.length).padStart(10, "0")} 00000 n \n`;
+    pdf += `${i + 1} 0 obj\n${objects[i]}\nendobj\n`;
+  }
+  const offset = pdf.length;
+  pdf += `${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${offset}\n%%EOF\n`;
+  return Buffer.from(pdf, "ascii");
+}
+
+async function targetsAndKeyboard(page) {
+  await page.setInputFiles("#file", { name: "targets.pdf", mimeType: "application/pdf", buffer: annotatedPdf() });
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 320, height: 568 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.waitForFunction(
+      ([w, h]) => innerWidth === w && innerHeight === h && document.body.dataset.state === "ready",
+      [viewport.width, viewport.height],
+    );
+    const metrics = await page.evaluate(() => {
+      const pageRect = document.querySelector("#page").getBoundingClientRect();
+      const regions = [...document.querySelectorAll("#page .region")].map(button => {
+        const r = button.getBoundingClientRect();
+        return {
+          width: r.width,
+          height: r.height,
+          inside:
+            r.left >= pageRect.left - 0.5 &&
+            r.top >= pageRect.top - 0.5 &&
+            r.right <= pageRect.right + 0.5 &&
+            r.bottom <= pageRect.bottom + 0.5,
+        };
+      });
+      const query = document.querySelector("#query").getBoundingClientRect();
+      return { regions, query: { width: query.width, height: query.height } };
+    });
+    assert.equal(metrics.regions.length, 2, "multi-quad note should merge into one region");
+    for (const region of metrics.regions) {
+      assert.ok(region.width >= 24 && region.height >= 24, `region below 24x24: ${JSON.stringify(region)}`);
+      assert.ok(region.inside, `region exceeds #page bounds: ${JSON.stringify(region)}`);
+    }
+    assert.ok(
+      metrics.query.width >= 24 && metrics.query.height >= 24,
+      `#query below 24x24 at ${viewport.width}x${viewport.height}: ${JSON.stringify(metrics.query)}`,
+    );
+
+    await page.click("#contents");
+    const tocNotes = await page.locator("#annotations button").evaluateAll(buttons =>
+      buttons.map(button => {
+        const r = button.getBoundingClientRect();
+        return { text: button.textContent, width: r.width, height: r.height };
+      }),
+    );
+    assert.equal(tocNotes.length, 2);
+    assert.ok(tocNotes.some(item => item.text.includes("Multi-quad note")));
+    assert.ok(tocNotes.some(item => item.text.includes("Tiny corner note")));
+    for (const item of tocNotes) {
+      assert.ok(item.width >= 24 && item.height >= 24, `TOC annotation button below 24x24: ${JSON.stringify(item)}`);
+    }
+    await page.locator("#annotations button").first().click();
+    assert.ok(await page.isHidden("#toc"));
+    assert.equal(await page.textContent("#detail p"), "Multi-quad note");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#detail").count(), 0);
+  }
+
+  // Modified arrow shortcuts and focused inputs must not turn pages.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForSelector("body[data-state=ready]");
+  const position = () => page.evaluate(() => parseInt(document.querySelector("#position").value));
+  assert.equal(await position(), 1);
+  for (const combo of ["Alt+ArrowRight", "Shift+ArrowRight", "Control+ArrowRight", "Meta+ArrowRight"]) {
+    await page.keyboard.press(combo);
+    await page.waitForTimeout(50);
+    assert.equal(await position(), 1, `${combo} should not turn PDF page`);
+  }
+  await page.focus("#query");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(50);
+  assert.equal(await position(), 1, "ArrowRight inside #query should not turn PDF page");
+  await page.evaluate(() => document.activeElement?.blur());
+
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => parseInt(document.querySelector("#position").value) === 2);
+  await page.waitForSelector("body[data-state=ready]");
+  for (const combo of ["Alt+ArrowLeft", "Shift+ArrowLeft", "Control+ArrowLeft", "Meta+ArrowLeft"]) {
+    await page.keyboard.press(combo);
+    await page.waitForTimeout(50);
+    assert.equal(await position(), 2, `${combo} should not turn PDF page`);
+  }
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForFunction(() => parseInt(document.querySelector("#position").value) === 1);
+  await page.waitForSelector("body[data-state=ready]");
+  console.log("targets & keyboard guards: pass");
+  await page.click("#close");
+}
+
 const browser = await chromium.launch({ channel: process.env.HEBI_BROWSER });
 const { server, url } = await serve();
 try {
@@ -178,6 +294,7 @@ try {
   await page.goto(url);
   await checkAccess(page);
   await geometry(page);
+  await targetsAndKeyboard(page);
 } finally {
   await browser.close();
   server.close();

@@ -152,6 +152,81 @@ async function lifecycle() {
   assert.equal(await position(), 2);
 }
 
+async function keyboardGuards() {
+  const format = await page.getAttribute("body", "data-format");
+  const start = await position();
+  const total = await page.evaluate(() => Number(document.querySelector("#position").value.split("/")[1]));
+  const rtl = await page.evaluate(() => document.querySelector("#turn").dir === "rtl");
+  const forward = rtl ? "ArrowLeft" : "ArrowRight";
+  const backward = rtl ? "ArrowRight" : "ArrowLeft";
+  const stepKey = start < total ? forward : start > 1 ? backward : null;
+
+  if (format === "epub") {
+    const frame = chapter();
+    await frame.locator("body").click({ position: { x: 2, y: 2 } });
+    for (const modifier of ["Alt", "Shift", "Control", "Meta"]) {
+      for (const arrow of ["ArrowLeft", "ArrowRight"]) {
+        await page.keyboard.press(`${modifier}+${arrow}`);
+        await page.waitForTimeout(30);
+        assert.equal(await position(), start, `EPUB ${modifier}+${arrow} should not turn page`);
+      }
+    }
+    if (stepKey) {
+      // Non-collapsed selection inside the EPUB iframe must suppress arrow page turns.
+      const selected = await frame.evaluate(() => {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          if (node.data.trim().length >= 2) {
+            getSelection().setBaseAndExtent(node, 0, node, Math.min(2, node.data.length));
+            return !getSelection().isCollapsed;
+          }
+        }
+        return false;
+      });
+      if (selected) {
+        await page.keyboard.press(stepKey);
+        await page.waitForTimeout(50);
+        assert.equal(await position(), start, "EPUB arrow with active selection should not turn page");
+        await frame.evaluate(() => getSelection().removeAllRanges());
+      }
+      await frame.locator("body").click({ position: { x: 2, y: 2 } });
+      await page.keyboard.press(stepKey);
+      await page.waitForFunction(n => parseInt(document.querySelector("#position").value) !== n, start);
+      await ready();
+      const next = await position();
+      assert.notEqual(next, start);
+      await chapter().locator("body").click({ position: { x: 2, y: 2 } });
+      await page.keyboard.press(stepKey === forward ? backward : forward);
+      await page.waitForFunction(n => parseInt(document.querySelector("#position").value) === n, start);
+      await ready();
+    }
+  } else {
+    const query = await page.locator("#query").boundingBox();
+    assert.ok(query.width >= 24 && query.height >= 24, `PDF #query below 24x24: ${JSON.stringify(query)}`);
+    for (const modifier of ["Alt", "Shift", "Control", "Meta"]) {
+      for (const arrow of ["ArrowLeft", "ArrowRight"]) {
+        await page.keyboard.press(`${modifier}+${arrow}`);
+        await page.waitForTimeout(30);
+        assert.equal(await position(), start, `PDF ${modifier}+${arrow} should not turn page`);
+      }
+    }
+    if (stepKey) {
+      await page.keyboard.press(stepKey);
+      await page.waitForFunction(n => parseInt(document.querySelector("#position").value) !== n, start);
+      await ready();
+      await page.keyboard.press(stepKey === forward ? backward : forward);
+      await page.waitForFunction(n => parseInt(document.querySelector("#position").value) === n, start);
+      await ready();
+    }
+  }
+
+  await page.click("#contents");
+  assert.ok(await page.isVisible("#toc"));
+  await page.keyboard.press("Escape");
+  assert.ok(await page.isHidden("#toc"));
+}
+
 assert.equal(request.host, "web");
 assert.ok(["rtl", "writing", "orientation", "font", "mini", "fxl", "idpf", "idpf-bis",
   "simple", "offset", "incremental", "annotation", "utf8", "multipage"].includes(request.case));
@@ -178,6 +253,7 @@ try {
     ? await epub({ page, request, turn, open, save, ready, capture, hits, chapter, position })
     : await (await import("./pdf.mjs")).pdf({ page, request, turn, open, close, save, ready, capture, hits });
   if (request.case === "rtl") await lifecycle();
+  await keyboardGuards();
   await close();
   assert.deepEqual(errors, []);
   assert.equal(sha(readFileSync(path)), sha256);
