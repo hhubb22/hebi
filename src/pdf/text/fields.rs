@@ -110,7 +110,7 @@ impl Bootstrap<'_> {
             let id = if raw.starts_with(b"<<") {
                 None
             } else {
-                Some(reference(&mut Cursor(raw))?)
+                Some(Cursor(raw).reference()?)
             };
             let bytes = reader.resolve(raw)?;
             out.push(reader.annotation(page, id, &Cursor(&bytes).dict()?)?);
@@ -167,7 +167,7 @@ impl Reader<'_, '_> {
         let mut xyz = None;
         let mut input = Cursor(&syntax);
         if input.consume(b"[") {
-            let page = reference(&mut input)?;
+            let page = input.reference()?;
             self.page(page)?;
             if self.resolve(input.value(0)?)? == b"/XYZ" {
                 let mut coords = [None; 3];
@@ -240,7 +240,7 @@ impl Reader<'_, '_> {
             && !normal.starts_with(b"<<")
             && normal != b"null"
         {
-            normal_appearance = Some(reference(&mut Cursor(normal))?);
+            normal_appearance = Some(Cursor(normal).reference()?);
         }
         Ok(Annotation {
             page,

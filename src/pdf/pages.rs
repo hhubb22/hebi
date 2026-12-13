@@ -24,12 +24,6 @@ pub struct PageTree<'pdf, 'src> {
     count: usize,
 }
 
-pub(super) fn reference(input: &mut Cursor<'_>) -> Result<ObjectRef> {
-    let id = (input.number()?.try_into()?, input.number()?.try_into()?);
-    input.expect(b"R")?;
-    Ok(id)
-}
-
 fn required<'a>(dict: &Dict<'a>, key: &[u8]) -> Result<&'a [u8]> {
     dict.get(key)
         .filter(|&v| v != b"null")
@@ -153,7 +147,7 @@ impl<'src> Bootstrap<'src> {
         let mut bytes = value.to_vec();
         let mut seen: BTreeSet<_> = owner.into_iter().collect();
         while bytes.first().is_some_and(u8::is_ascii_digit) && bytes.ends_with(b"R") {
-            let id = reference(&mut Cursor(&bytes))?;
+            let id = Cursor(&bytes).reference()?;
             if !seen.insert(id) {
                 return Err(Error::Cycle);
             }
@@ -195,7 +189,7 @@ impl<'src> Bootstrap<'src> {
                 _ => return Err(Error::Invalid),
             }
         }
-        let root = reference(&mut Cursor(required(&catalog, b"/Pages")?))?;
+        let root = Cursor(required(&catalog, b"/Pages")?).reference()?;
         let bytes = self.object(root, cancel)?;
         let node = Cursor(&bytes).dict()?;
         if required(&node, b"/Type")? != b"/Pages" || node.get(b"/Parent").is_some() {
@@ -264,7 +258,7 @@ impl PageTree<'_, '_> {
                 if children.consume(b"]") {
                     return Err(Error::Invalid);
                 }
-                let id = reference(&mut children)?;
+                let id = children.reference()?;
                 if !visited.insert(id) {
                     return Err(Error::Cycle);
                 }
@@ -273,7 +267,7 @@ impl PageTree<'_, '_> {
                 }
                 let child = self.pdf.object(id, cancel)?;
                 let dict = Cursor(&child).dict()?;
-                if reference(&mut Cursor(required(&dict, b"/Parent")?))? != current {
+                if Cursor(required(&dict, b"/Parent")?).reference()? != current {
                     return Err(Error::Invalid);
                 }
                 let branch = match required(&dict, b"/Type")? {

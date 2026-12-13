@@ -1,6 +1,6 @@
 //! Token boundaries for bootstrap dictionaries. Skip unknown values as complete
 //! objects so nested keys, strings and comments cannot shadow trailer fields.
-use super::{Error, Result};
+use super::{Error, ObjectRef, Result};
 use std::collections::BTreeMap;
 
 pub(super) fn space(c: u8) -> bool {
@@ -85,6 +85,11 @@ impl<'a> Cursor<'a> {
         } else {
             Err(Error::Invalid)
         }
+    }
+    pub fn reference(&mut self) -> Result<ObjectRef> {
+        let id = (self.number()?.try_into()?, self.number()?.try_into()?);
+        self.expect(b"R")?;
+        Ok(id)
     }
     /// Only one LF or CRLF follows the stream keyword. Whitespace after
     /// this delimiter belongs to the stream, including any leading NULs.
@@ -178,5 +183,39 @@ impl<'a> Dict<'a> {
             }
             out.push(input.number()?);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_parses_valid_and_consecutive_refs() {
+        assert_eq!(Cursor(b"12 0 R").reference(), Ok((12, 0)));
+        assert_eq!(
+            Cursor(b"  % comment\n4294967295 65535 R").reference(),
+            Ok((u32::MAX, u16::MAX))
+        );
+
+        let mut cursor = Cursor(b"3 0 R 4 1 R]");
+        assert_eq!(cursor.reference(), Ok((3, 0)));
+        assert_eq!(cursor.reference(), Ok((4, 1)));
+        assert_eq!(cursor.0, b"]");
+    }
+
+    #[test]
+    fn reference_rejects_missing_or_invalid_tokens() {
+        assert_eq!(Cursor(b"12 0").reference(), Err(Error::Invalid));
+        assert_eq!(Cursor(b"12 0 obj").reference(), Err(Error::Invalid));
+        assert_eq!(Cursor(b"12 R").reference(), Err(Error::Invalid));
+        assert_eq!(Cursor(b"abc 0 R").reference(), Err(Error::Invalid));
+        assert_eq!(Cursor(b"").reference(), Err(Error::Invalid));
+    }
+
+    #[test]
+    fn reference_maps_integer_overflow_to_bounds() {
+        assert_eq!(Cursor(b"4294967296 0 R").reference(), Err(Error::Bounds));
+        assert_eq!(Cursor(b"1 65536 R").reference(), Err(Error::Bounds));
     }
 }
