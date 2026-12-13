@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct StructureTree {
@@ -37,13 +38,27 @@ pub enum StructureKid {
     },
 }
 
-type Parents = BTreeMap<u32, Vec<Option<ObjectRef>>>;
+pub(crate) type Parents = BTreeMap<u32, Vec<Option<ObjectRef>>>;
+
+/// Cached `/StructTreeRoot` reference and parsed `/ParentTree` index.
+pub(crate) struct ParentTreeCache {
+    pub(crate) root: ObjectRef,
+    pub(crate) parent_tree: Option<ObjectRef>,
+    pub(crate) parents: Parents,
+}
 
 impl Bootstrap<'_> {
-    /// Never infer a tag tree from a page's /StructParents or visible content.
-    pub fn structure_tree(&self, cancel: &Cancellation) -> Result<Option<StructureTree>> {
-        let mut reader = Reader::new(self, cancel)?;
+    pub(crate) fn parent_tree(
+        &self,
+        cancel: &Cancellation,
+    ) -> Result<Option<Arc<ParentTreeCache>>> {
+        cancel.check()?;
+        if let Some(cached) = self.parent_tree_cache.borrow().as_ref() {
+            return Ok(cached.clone());
+        }
+        let mut reader = Reader::new_raw(self, cancel);
         let Some(root) = reader.catalog_ref(b"/StructTreeRoot")? else {
+            *self.parent_tree_cache.borrow_mut() = Some(None);
             return Ok(None);
         };
         let bytes = reader.visit(root)?;
@@ -56,10 +71,30 @@ impl Bootstrap<'_> {
             None | Some(b"null") => None,
             Some(raw) => reader.parents(raw, &mut parents, 0)?,
         };
-        Ok(Some(StructureTree {
-            reference: root,
+        let cache = Arc::new(ParentTreeCache {
+            root,
             parent_tree,
-            children: reader.children(root, &dict, None, &parents, 0)?,
+            parents,
+        });
+        *self.parent_tree_cache.borrow_mut() = Some(Some(Arc::clone(&cache)));
+        Ok(Some(cache))
+    }
+
+    /// Never infer a tag tree from a page's /StructParents or visible content.
+    pub fn structure_tree(&self, cancel: &Cancellation) -> Result<Option<StructureTree>> {
+        let Some(cached) = self.parent_tree(cancel)? else {
+            return Ok(None);
+        };
+        let mut reader = Reader::new(self, cancel)?;
+        let bytes = reader.visit(cached.root)?;
+        let dict = Cursor(&bytes).dict()?;
+        if dict.get(b"/Type") != Some(b"/StructTreeRoot") {
+            return Err(Error::Invalid);
+        }
+        Ok(Some(StructureTree {
+            reference: cached.root,
+            parent_tree: cached.parent_tree,
+            children: reader.children(cached.root, &dict, None, &cached.parents, 0)?,
         }))
     }
 }
@@ -218,24 +253,11 @@ impl Reader<'_, '_> {
         parents: &Parents,
     ) -> Result<StructureKid> {
         let page = page.ok_or(Error::Invalid)?;
-        let mut bytes = self.page(page)?;
-        if let Some(stream) = stream {
-            let Object::Stream { dictionary, .. } =
-                self.pdf
-                    .read_object(stream, &mut self.budget, self.cancel)?
-            else {
-                return Err(Error::Invalid);
-            };
-            self.charge(dictionary.len())?;
-            if Cursor(&dictionary).dict()?.get(b"/Subtype") != Some(b"/Form") {
-                return Err(Error::Unsupported);
-            }
-            bytes = dictionary;
-        }
-        let key = Cursor(&bytes)
-            .dict()?
-            .number(b"/StructParents")?
-            .try_into()?;
+        let page_key = self.page_struct_parents(page)?;
+        let key = match stream {
+            Some(stream) => self.form_struct_parents(stream)?,
+            None => page_key.ok_or(Error::Invalid)?,
+        };
         let mcid = u32::try_from(id)?;
         if parents.get(&key).and_then(|refs| refs.get(mcid as usize)) != Some(&Some(owner)) {
             return Err(Error::Invalid);

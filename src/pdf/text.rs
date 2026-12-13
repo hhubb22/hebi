@@ -5,11 +5,12 @@ mod fields;
 mod structure;
 
 pub use fields::{Annotation, Destination, DocumentInfo, Outline, Xyz};
+pub(crate) use structure::ParentTreeCache;
 pub use structure::{StructureElement, StructureKid, StructureTree};
 
 use super::pages::Object;
 use super::{Bootstrap, Budget, Cancellation, Cursor, Dict, Error, ObjectRef, Result, space};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_DEPTH: usize = 64;
 
@@ -186,19 +187,30 @@ struct Reader<'a, 'src> {
     bytes: usize,
     entries: usize,
     visited: BTreeSet<ObjectRef>,
+    pages: BTreeMap<ObjectRef, Option<u32>>,
+    forms: BTreeMap<ObjectRef, u32>,
 }
 
 impl<'a, 'src> Reader<'a, 'src> {
     fn new(pdf: &'a Bootstrap<'src>, cancel: &'a Cancellation) -> Result<Self> {
         Ok(Self {
+            version: pdf.page_tree(cancel)?.effective_version(),
+            ..Self::new_raw(pdf, cancel)
+        })
+    }
+
+    fn new_raw(pdf: &'a Bootstrap<'src>, cancel: &'a Cancellation) -> Self {
+        Self {
             pdf,
             cancel,
-            version: pdf.page_tree(cancel)?.effective_version(),
+            version: pdf.version,
             budget: Budget::new(pdf.limits),
             bytes: pdf.limits.decoded_bytes,
             entries: pdf.limits.entries,
             visited: BTreeSet::new(),
-        })
+            pages: BTreeMap::new(),
+            forms: BTreeMap::new(),
+        }
     }
 
     fn entry(&mut self) -> Result<()> {
@@ -266,5 +278,39 @@ impl<'a, 'src> Reader<'a, 'src> {
             return Err(Error::Invalid);
         }
         Ok(bytes)
+    }
+
+    fn page_struct_parents(&mut self, page: ObjectRef) -> Result<Option<u32>> {
+        if let Some(&key) = self.pages.get(&page) {
+            return Ok(key);
+        }
+        let bytes = self.page(page)?;
+        let key = Cursor(&bytes)
+            .dict()?
+            .optional(b"/StructParents")?
+            .map(u32::try_from)
+            .transpose()?;
+        self.pages.insert(page, key);
+        Ok(key)
+    }
+
+    fn form_struct_parents(&mut self, stream: ObjectRef) -> Result<u32> {
+        if let Some(&key) = self.forms.get(&stream) {
+            return Ok(key);
+        }
+        let Object::Stream { dictionary, .. } =
+            self.pdf
+                .read_object(stream, &mut self.budget, self.cancel)?
+        else {
+            return Err(Error::Invalid);
+        };
+        self.charge(dictionary.len())?;
+        let dict = Cursor(&dictionary).dict()?;
+        if dict.get(b"/Subtype") != Some(b"/Form") {
+            return Err(Error::Unsupported);
+        }
+        let key = dict.number(b"/StructParents")?.try_into()?;
+        self.forms.insert(stream, key);
+        Ok(key)
     }
 }
