@@ -10,6 +10,9 @@ use hebi::{
 };
 use std::{cell::RefCell, ops::Range};
 
+#[path = "epub/images.rs"]
+mod images;
+
 const XML: &str = "META-INF/container.xml";
 const CHAPTER: &str = "EPUB/chapter.xhtml";
 
@@ -1210,7 +1213,14 @@ fn diagnostic_limits_keep_the_rejection_and_never_copy_input_strings() {
         let entries = log.entries();
         assert_eq!(entries.len(), Diagnostics::LIMIT);
         assert_eq!(entries[0].outcome, Outcome::Degraded);
-        assert_eq!(entries[0].location, Location::Asset { spine: 0, index: 0 });
+        assert_eq!(
+            entries[0].location,
+            Location::Asset {
+                spine: 0,
+                index: 0,
+                kind: hebi::compat::AssetKind::Image,
+            }
+        );
         let terminal = entries.last().unwrap();
         assert_eq!(terminal.outcome, Outcome::Rejected);
         assert_eq!(terminal.location, Location::Spine(1));
@@ -1221,7 +1231,12 @@ fn diagnostic_limits_keep_the_rejection_and_never_copy_input_strings() {
     }
 }
 
+#[path = "epub/legacy.rs"]
+mod legacy;
+
 #[path = "epub/epub2.rs"]
 mod epub2;
 #[path = "epub/flags.rs"]
 mod flags;
+#[path = "epub/isolation.rs"]
+mod isolation;

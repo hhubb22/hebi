@@ -280,14 +280,15 @@ pub(super) enum Object {
     },
 }
 
-fn direct_partial(
+pub(super) fn direct_partial(
     bytes: &[u8],
     id: ObjectRef,
     offset: Physical,
     eof: bool,
-) -> std::result::Result<Object, syntax::ParseError> {
+) -> std::result::Result<(Object, &[u8]), syntax::ParseError> {
     let mut input = Cursor(bytes);
-    if input.number_partial(eof)? != u64::from(id.0)
+    if bytes.first().is_some_and(|c| !c.is_ascii_digit())
+        || input.number_partial(eof)? != u64::from(id.0)
         || input.number_partial(eof)? != u64::from(id.1)
     {
         return Err(syntax::ParseError::Error(Error::Invalid));
@@ -298,7 +299,7 @@ fn direct_partial(
         b"stream" if value.starts_with(b"<<") => {
             input.stream_eol_partial(eof)?;
             let prefix = (bytes.len() - input.0.len()) as u64;
-            Ok(Object::Stream {
+            let object = Object::Stream {
                 dictionary: value.to_vec(),
                 start: Physical(
                     offset
@@ -306,15 +307,18 @@ fn direct_partial(
                         .checked_add(prefix)
                         .ok_or(syntax::ParseError::Error(Error::Bounds))?,
                 ),
-            })
+            };
+            Ok((object, input.0))
         }
-        b"endobj" => Ok(Object::Value(value.to_vec())),
+        b"endobj" => Ok((Object::Value(value.to_vec()), input.0)),
         _ => Err(syntax::ParseError::Error(Error::Invalid)),
     }
 }
 
 pub(super) fn direct(bytes: &[u8], id: ObjectRef, offset: Physical, eof: bool) -> Result<Object> {
-    direct_partial(bytes, id, offset, eof).map_err(syntax::ParseError::into_error)
+    direct_partial(bytes, id, offset, eof)
+        .map(|(object, _)| object)
+        .map_err(syntax::ParseError::into_error)
 }
 
 impl<'src> Bootstrap<'src> {
@@ -378,7 +382,7 @@ impl<'src> Bootstrap<'src> {
                         }
                         Err(syntax::ParseError::Incomplete) => return Err(Error::Invalid),
                         Err(syntax::ParseError::Error(error)) => return Err(error),
-                        Ok(mut object) => {
+                        Ok((mut object, _)) => {
                             if let Some(key) = key {
                                 key.strings(&mut object, self.limits.section_bytes, cancel)?;
                             }

@@ -1,5 +1,5 @@
-//! Text locations in the primary XHTML resource of one spine occurrence.
-//! The source XML determines CFI steps; only static chapter texts are addressable.
+//! Chapter locations and text ranges in primary XHTML resources.
+//! Source XML determines CFI steps. Fallbacks can only address their itemref.
 
 use super::{
     Cancellation, Error, Result,
@@ -201,25 +201,9 @@ impl<'a> Index<'a> {
             // The OPF indirection points at the primary member, not its fallback.
             return Err(Error::Unsupported);
         }
-        let opf = read_xml(book.book, book.rootfile(), cancel)?;
-        let doc = xml(&opf)?;
-        let root = doc.root_element();
-        let ns = root
-            .tag_name()
-            .namespace()
-            .ok_or(Error::InvalidPublication)?;
-        let spine = child(root, ns, "spine")?;
-        let item = spine
-            .children()
-            .filter(|n| n.has_tag_name((ns, "itemref")))
-            .nth(chapter.occurrence.0)
-            .ok_or(Error::InvalidPublication)?;
-        if item.attribute("idref") != Some(resource.id.as_str()) {
-            return Err(Error::InvalidPublication);
-        }
         let mut index = Self {
             chapter,
-            package: [Step::element(spine), Step::element(item)],
+            package: book.package_steps(chapter.occurrence, cancel)?,
             ids: chapter
                 .fragments
                 .iter()
@@ -518,6 +502,75 @@ fn byte_offset(text: &str, mut units: u64) -> Option<usize> {
 }
 
 impl Publication<'_, '_> {
+    fn package_steps(&self, id: OccurrenceId, cancel: &Cancellation) -> Result<[Step; 2]> {
+        let resource = self.resource(id).ok_or(Error::InvalidPublication)?;
+        let opf = read_xml(self.book, self.rootfile(), cancel)?;
+        let doc = xml(&opf)?;
+        let root = doc.root_element();
+        let ns = root
+            .tag_name()
+            .namespace()
+            .ok_or(Error::InvalidPublication)?;
+        let spine = child(root, ns, "spine")?;
+        let item = spine
+            .children()
+            .filter(|n| n.has_tag_name((ns, "itemref")))
+            .nth(id.0)
+            .ok_or(Error::InvalidPublication)?;
+        if item.attribute("idref") != Some(resource.id.as_str()) {
+            return Err(Error::InvalidPublication);
+        }
+        Ok([Step::element(spine), Step::element(item)])
+    }
+
+    /// Default progress position for a chapter opened without a fragment.
+    /// Do not confirm an image page until the host has displayed it.
+    pub fn reading_start(&self, chapter: &Chapter, cancel: &Cancellation) -> Result<Anchor> {
+        if chapter.texts.iter().all(|t| t.text.trim().is_empty()) {
+            if !chapter
+                .assets
+                .values()
+                .any(|a| a.media_type.starts_with("image/"))
+            {
+                return Err(Error::Unsupported);
+            }
+            return self.chapter_anchor(chapter, cancel);
+        }
+        let index = Index::new(self, chapter, cancel)?;
+        let start = index
+            .text()
+            .find(|c: char| !c.is_whitespace())
+            .and_then(|byte| index.point(byte, Bias::After))
+            .ok_or(Error::InvalidPublication)?;
+        index.anchor(&start, None).ok_or(Error::InvalidPublication)
+    }
+
+    /// Address this mounted chapter's OPF itemref without entering text.
+    /// The resource identifies the actual member, including an author fallback.
+    pub fn chapter_anchor(&self, chapter: &Chapter, cancel: &Cancellation) -> Result<Anchor> {
+        let mut cfi = String::from("epubcfi(");
+        for step in self.package_steps(chapter.occurrence, cancel)? {
+            step.emit(&mut cfi);
+        }
+        cfi.push(')');
+        Ok(Self::chapter_position(chapter, cfi))
+    }
+
+    fn chapter_position(chapter: &Chapter, cfi: String) -> Anchor {
+        Anchor::Epub {
+            cfi,
+            start: EpubPoint {
+                occurrence: chapter.occurrence.0 as u32,
+                resource: chapter.path.clone(),
+                node_path: vec![],
+                offset: 0,
+                unit: Unit::ChildIndex,
+                bias: Bias::After,
+            },
+            end: None,
+        }
+    }
+
     /// Rebuild verified inputs for `Locator::resolve`. Return at most two:
     /// a second distinct occurrence or overlapping match already proves ambiguity.
     pub fn cfi_candidates(
@@ -530,6 +583,44 @@ impl Publication<'_, '_> {
         let Anchor::Epub { cfi, start, end } = &saved.anchor else {
             return Ok(found);
         };
+        // A chapter anchor never participates in text relocation.
+        if start.unit == Unit::ChildIndex {
+            let id = OccurrenceId(start.occurrence as usize);
+            if saved.identity != *target
+                || !matches!(target.revision, Revision::Stable(_))
+                || self.resource(id).is_none()
+                || saved.context.is_some()
+                || end.is_some()
+            {
+                return Ok(found);
+            }
+            // Protected journals may omit both ID assertions, but any
+            // assertion present must still match the source package.
+            let Some(mut raw) = cfi
+                .strip_prefix("epubcfi(")
+                .filter(|_| cfi.len() <= MAX_BYTES)
+            else {
+                return Ok(found);
+            };
+            for expected in self.package_steps(id, cancel)? {
+                if !step(&mut raw).is_some_and(|s| s.matches(&expected)) {
+                    return Ok(found);
+                }
+            }
+            if raw != ")" {
+                return Ok(found);
+            }
+            let (_, chapter) = self.prepare_chapter(id, cancel)?;
+            let anchor = Self::chapter_position(&chapter, cfi.clone());
+            if anchor == saved.anchor {
+                found.push(Locator {
+                    identity: target.clone(),
+                    anchor,
+                    context: None,
+                });
+            }
+            return Ok(found);
+        }
         let Some(parsed) = Parsed::read(cfi, start.bias) else {
             return Ok(found);
         };

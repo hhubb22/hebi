@@ -6,14 +6,19 @@
 | --- | --- | --- |
 | OPF 版本 `2.0`，含有效的 `spine@toc` 和 NCX | 正常读取 | 同左 |
 | 普通 Deflate 文件的标志为 `0x0816` | 拒绝 | 按需完整解码并校验成员 |
+| 空目录的 Deflate 标志为 `0x0816` | 拒绝 | 打开时[核对两处头和完整的空块](epub-hosts.md)，不把目录当作资源 |
 | Stored 的 `mimetype` 标志为 `0x0816` | 拒绝 | 校验首项布局、长度、CRC 和固定内容 |
 | EPUB 3 包版本 `3.0` 两侧有 XML 空白 | 拒绝 | 去掉两侧空白后按 3.0 解析，保留原始 OPF 字节 |
 | PDF 最后一个 `%%EOF` 后夹有单个 NUL，除此以外仅有 ASCII 空白 | 拒绝 | 忽略这个字节，仍从同一处读取 `startxref` 并验证修订链 |
+| PDF 最终 `startxref` 指向传统表紧前方的单个 LF | 拒绝 | 只对非加密、单节、无补充流的完整传统表尝试前移一字节，不能叠加 NUL 恢复 |
+| 最后的指针指回旧交叉引用表或旧流，末节衔接冲突 | 拒绝 | 同左 |
 | 合法的 PDF 1.7、2.0 结构，包括偏移文件头、增量修订 | 沿原路径解析 | 沿原路径解析 |
+| 已声明的 NCX 或 NAV 有失效包内链接 | 拒绝读取该目录 | 保留可用节点，全部失效时按 spine 列出 |
+| 单章缺失或作者替代项形成环路 | 该章报错 | Web 阅读器保留失败章位置，可从目录或相邻章节继续 |
 | EPUB 静态章节缺少可省略的图片 | 保留可读正文，报告降级 | 同左 |
 | CRC 失败、超限、取消、访问被拒或源失效 | 停止该操作 | 同左 |
 
-两种模式都不推断写回资格。阅读进度和高亮仍写入 [sidecar](sidecar.md)。打开时计算的 SHA-256 包含原始空白和尾部字节。
+两种模式都不推断写回资格。宿主须[另行核对身份、修改权限、修订基线、签名策略和对象归属](pdf-eligibility.md)。阅读进度和高亮仍写入 [sidecar](sidecar.md)。打开时计算的 SHA-256 包含原始空白和尾部字节。
 
 ## 宿主接入
 
@@ -33,7 +38,7 @@ let entries = log.entries();
 
 - 每条记录含稳定分类 `code`、严重程度 `severity`、阶段 `stage`、位置 `location`、原因 `cause` 和结果 `outcome`。成功且没有例外时列表为空。恢复和局部降级为警告，拒绝为错误。
 - `unsupported_version` 表示版本超出范围，`unsupported_feature` 表示缺少能力，`missing_resource` 表示资源缺失，`invalid_document` 与 `integrity_failure` 分别对应结构和完整性错误。结合结果判断是否可以继续阅读。
-- 位置使用固定标记、ZIP 成员的本地头偏移与方法和原始标志、从零起算的 spine 出现序号、阅读顺序索引、页索引或 PDF 对象号与生成号。`asset` 中的 `index` 对应该章 `Chapter.missing` 的有序条目。记录不复制正文、路径、媒体类型字符串或口令。
+- 位置使用固定标记、ZIP 成员的本地头偏移与方法和原始标志、从零起算的 spine 出现序号、阅读顺序索引、页索引或 PDF 对象号与生成号。`asset` 中的 `index` 对应该章 `Chapter.missing` 的有序条目，`kind` 区分样式表、字体和图片。记录不复制正文、路径、媒体类型字符串或口令。
 - 每个收集器最多保留 32 条定长记录。超出后 `truncated` 为真，最新拒绝可替换末条。Web 阅读器的 `open` 命令接受 `mode` 为 `strict` 或 `compatible`，省略时默认兼容。`open`、`render` 及解析失败的应答携带累计 `diagnostics`。
 
 <a id="replay"></a>
@@ -48,7 +53,7 @@ cargo test --offline --locked --test compat --test epub --test reading
 python3 -B scripts/verify_compat.py > target/compat.json
 ```
 
-[独立清单](../scripts/compat.json)按标准、历史、异常和公开实际文件分组，列出来源、许可、版本、输入摘要和两种模式的预期。合成输入由[生成脚本](../scripts/compat_inputs.py)在内存中构造。Linux CI 运行 22 个合成输入，另外 7 个外部输入在两种模式下分别标为未执行。
+[独立清单](../scripts/compat.json)按标准、历史、异常和公开实际文件分组，列出来源、许可、版本、输入摘要和两种模式的预期。合成输入由[生成脚本](../scripts/compat_inputs.py)在内存中构造。Linux CI 运行 24 个合成输入，另外 7 个外部输入在两种模式下分别标为未执行。
 
 完整复验按清单的 `sources` 固定提交，在 `knowledge/data_room/raw/` 下按 `path` 放置对应的 EPUBCheck、W3C 和 PDF Association 公开文件或目录。保留上游文件字节、换行和许可。EPUB 目录按固定顺序、时间和压缩方法打包。摘要不符先核对输入和 zlib 版本。缺少指定文件或摘要漂移会终止完整复验。私人书籍留在获准的本地环境，提交公开的最小复现即可。
 
@@ -60,6 +65,16 @@ python3 -B scripts/verify_compat.py --external --browser > target/compat-browser
 [WASM 探针](../scripts/compat.mjs)逐例创建新实例，核对修订摘要、首次失败或成功阶段、完整诊断和章节资源数或非空白像素缓冲。结果分为正常、恢复、降级、预期拒绝、意外失败和未执行。应答偏离预期时进程返回非零。预期拒绝只说明限制仍可复现。
 
 `--browser` 还需提前准备 [Playwright Core 和 Chromium](web-host.md#浏览器复验)。[浏览器检查](../scripts/compat_browser.mjs)通过文件选择器使用默认模式，单列首章 DOM 文字、图片解码、Canvas 非空白和界面提示的检查结果。WASM 返回 XHTML 只证明生成了章节。双目录对照还核对翻章、片段跳转和重开。完整的重排和锚点回归仍按 [M1 清单](m1-fixtures.md)复验。
+
+## EPUB 目录和局部故障
+
+[PS-278](https://linear.app/kakenhe/issue/PS-278) 保留 `Publication::toc()` 的链接列表。需要解释来源时调用 [`navigation()`](../src/epub/publication/navigation.rs)，检查 `TocSource::Ncx`、`Nav` 或 `Spine`。Web 的 `open` 应答在 `meta.tocSource` 返回对应小写值。
+
+- 两种模式都要求 OPF 已明确指定版本对应的目录，且 spine 有可验证的线性项。兼容模式跳过无标签、无目标、无法匹配 spine 的本地链接，有效子节点上提。若已声明的目录文件缺失、编码冲突、XML 损坏或没有可用项，使用线性阅读顺序和原始 idref 列表。重复项仍可分别进入。禁止的 DTD、歧义目录、外部或越界目标、授权失败、完整性错误、取消和超限不触发替代读取。
+- 按[静态章节规则](epub-static.md)查找作者提供的替代项。缺少可选样式、字体或图片时保留文字。兼容模式下，无法显示的章节只返回 `unavailable` 和诊断，阅读器显示位置、原因和导航按钮。找不到片段时由读者选择是否回到章首。失败帧不能确认、保存进度或接收高亮，重开仍定位到上一次已确认的内容。
+- [合成样例](../scripts/compat_inputs.py) `isolated-chapters` 的 SHA-256 前 12 位为 `5235393a8709`。失效封面后是循环回退章、失效片段及有效子项。按上方命令加 `--browser`，核对两个模式的不同结果，再实测从失败位置打开目录、继续、关闭和重开。最近一次成功显示第 3 项后退到失败的第 2 项，重开应仍在第 3 项。`cargo test --locked --test epub isolation` 另测嵌套层级、取消和资源用途。
+
+PS-278 独立分支在 Git `42b3a54` 基础上构建。Linux x86-64、Rust 1.100.1、Node.js 24.22.2、Chromium 156.0.8078.4，公开读取权限，release WASM 摘要前缀 `d78786982105`。加入 `isolated-chapters` 后，30 份文件的 60 组双模式检查和 30 组默认模式浏览器检查符合预期。EPUBCheck 的 `ncx-missing` 在严格模式拒绝，兼容模式保留正文和可用目录。此处未计入后续合并的[图像章](epub-images.md)和[旧版编码](epub-legacy.md)用例。未运行 iOS、Windows、私人样书或 EPUBCheck 校验程序。
 
 <a id="zip-ncx"></a>
 

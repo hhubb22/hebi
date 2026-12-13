@@ -61,7 +61,8 @@ fn body_tag(name: &str) -> Option<&str> {
 
 impl Build<'_> {
     pub(super) fn xhtml(&mut self, occurrence: OccurrenceId, item: &Resource) -> Result<Chapter> {
-        if item.media_type != "application/xhtml+xml" {
+        let standalone = item.media_type == "image/svg+xml";
+        if !standalone && item.media_type != "application/xhtml+xml" {
             return Err(Error::Unavailable(Missing::MediaType(
                 item.media_type.clone(),
             )));
@@ -72,38 +73,23 @@ impl Build<'_> {
             return Err(Error::Unavailable(Missing::Scripting));
         }
         let book = self.publication.book;
-        self.charge(book.members[&item.path].size)?;
+        let size = book.members[&item.path].size;
+        self.charge(size)?;
         let bytes = self.publication.read_content(&item.path, self.cancel)?;
+        self.charge((bytes.len() as u64).saturating_sub(size))?;
         let doc = xml(&bytes)?;
         let root = doc.root_element();
-        if !root.has_tag_name((HTML, "html")) {
-            return Err(EpubError::InvalidPublication.into());
-        }
-        let head = child(root, HTML, "head")?;
-        let body = child(root, HTML, "body")?;
-        let script = root.descendants().any(|n| n.has_tag_name((HTML, "script")));
-        self.omitted.script |= script;
-        if item.fallback.is_some() && script {
-            return Err(Error::Unavailable(Missing::Scripting));
-        }
-        if scripted
-            && !body
-                .descendants()
-                .any(|n| n.has_tag_name((HTML, "noscript")))
-        {
-            return Err(Error::Unavailable(Missing::Scripting));
-        }
-        // Choose any author fallback before binding a single subresource.
-        for node in body.descendants().filter(Node::is_element) {
-            let mime = match node.tag_name().namespace() {
-                Some("http://www.w3.org/2000/svg") => "image/svg+xml",
-                Some("http://www.w3.org/1998/Math/MathML") => "application/mathml+xml",
-                _ => continue,
-            };
-            return Err(Error::Unavailable(Missing::MediaType(mime.to_owned())));
-        }
+        // A rejected primary must leave no URLs available to its fallback.
+        self.urls.clear();
+        self.assets.clear();
+        self.missing.clear();
+        self.omitted.media_alias = false;
+        let viewport = if standalone {
+            Some(svg::cover(root)?.size)
+        } else {
+            self.check_xhtml(root, item, scripted)?
+        };
         let entry = &self.publication.spine()[occurrence.0];
-        let viewport = viewport(head);
         if entry.layout == Layout::PrePaginated && viewport.is_none() {
             return Err(Error::Unavailable(Missing::Viewport));
         }
@@ -122,10 +108,57 @@ impl Build<'_> {
             assets: BTreeMap::new(),
             missing: BTreeMap::new(),
         };
-        self.emit(root, "html", &mut chapter, &mut Vec::new())?;
+        if standalone {
+            write!(
+                chapter.xhtml,
+                "<html xmlns=\"{HTML}\"><head></head><body style=\"margin:0\">"
+            )
+            .unwrap();
+            self.emit(root, "img", &mut chapter, &mut Vec::new())?;
+            chapter.xhtml.push_str("</body></html>");
+        } else {
+            self.emit(root, "html", &mut chapter, &mut Vec::new())?;
+        }
+        bitmap::check(
+            &self.assets,
+            chapter.texts.iter().all(|t| t.text.trim().is_empty()),
+        )?;
         chapter.assets = std::mem::take(&mut self.assets);
-        chapter.missing = std::mem::take(&mut self.missing);
         Ok(chapter)
+    }
+
+    fn check_xhtml(
+        &mut self,
+        root: Node<'_, '_>,
+        item: &Resource,
+        scripted: bool,
+    ) -> Result<Option<(u32, u32)>> {
+        if !root.has_tag_name((HTML, "html")) {
+            return Err(EpubError::InvalidPublication.into());
+        }
+        let head = child(root, HTML, "head")?;
+        let body = child(root, HTML, "body")?;
+        let script = root.descendants().any(|n| n.has_tag_name((HTML, "script")));
+        self.omitted.script |= script;
+        if item.fallback.is_some() && script {
+            return Err(Error::Unavailable(Missing::Scripting));
+        }
+        if scripted
+            && !body
+                .descendants()
+                .any(|n| n.has_tag_name((HTML, "noscript")))
+        {
+            return Err(Error::Unavailable(Missing::Scripting));
+        }
+        if body
+            .descendants()
+            .any(|n| n.tag_name().namespace() == Some("http://www.w3.org/1998/Math/MathML"))
+        {
+            return Err(Error::Unavailable(Missing::MediaType(
+                "application/mathml+xml".into(),
+            )));
+        }
+        Ok(viewport(head))
     }
 
     fn emit(
@@ -142,7 +175,30 @@ impl Build<'_> {
         if tag == "html" {
             attribute(out, "xmlns", HTML);
         }
-        for attr in node.attributes() {
+        let svg = node.tag_name().namespace() == Some(svg::SVG);
+        if svg {
+            let cover = svg::cover(node)?;
+            resolve(&chapter.path, cover.href)?;
+            let url = self
+                .asset(&chapter.path, cover.href, Kind::Image)?
+                .ok_or(Error::Unavailable(Missing::Member))?;
+            let (w, h) = cover.size;
+            attribute(out, "src", &url);
+            let width = if chapter.layout == Layout::PrePaginated {
+                "100%".to_owned()
+            } else {
+                format!("min(100%,calc(100vh * {w} / {h}))")
+            };
+            attribute(
+                out,
+                "style",
+                &format!(
+                    "display:block;margin:auto;width:{width};height:auto;aspect-ratio:{w}/{h};object-fit:{}",
+                    cover.fit
+                ),
+            );
+        }
+        for attr in node.attributes().filter(|a| !svg || a.name() == "id") {
             let value = attr.value();
             match (attr.namespace(), attr.name()) {
                 (None, "id") => {
@@ -212,6 +268,8 @@ impl Build<'_> {
                         text: text.to_owned(),
                     });
                 }
+            } else if child.tag_name().namespace() == Some(svg::SVG) && tag != "head" {
+                self.emit(child, "img", chapter, path)?;
             } else if child.tag_name().namespace() == Some(HTML) {
                 let name = child.tag_name().name();
                 match (tag, name) {

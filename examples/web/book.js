@@ -184,7 +184,7 @@ function open(file) {
       };
       if (reason?.outcome === "rejected") {
         if (hints[reason.code]) $("hint").textContent = hints[reason.code];
-        if (reason.cause === "no_text_anchor") $("hint").textContent = "此章节没有可定位的文字，暂时无法显示纯图片章节。";
+        if (reason.cause === "no_text_anchor") $("hint").textContent = "此章节没有可定位的文字或可显示的图片。";
       }
       if (data.error.includes("file size")) $("hint").textContent = "请选择不超过 32 MiB 的文件。";
       return;
@@ -226,6 +226,11 @@ function open(file) {
     }
     book.first = first;
     meta.toc?.forEach(addLink);
+    if (meta.tocSource === "spine") {
+      const label = document.createElement("p");
+      label.textContent = "目录不可用，以下按阅读顺序列出。";
+      $("toc-list").prepend(label);
+    }
     for (let i = 0; i < meta.pages; i++) {
       if (!first.has(i)) addLink({ index: i });
       if (meta.toc) {
@@ -266,7 +271,9 @@ function render(index, focus, link) {
   if (book.index !== index || focus !== undefined) {
     book.focus = focus;
     book.link = link ?? book.first.get(index);
+    book.meta.restored &&= book.index === undefined;
   }
+  $("unavailable")?.remove();
   const frame = ++book.frame;
   const current = () => book === active && frame === book.frame;
   const epub = book.meta.format === "epub";
@@ -291,6 +298,40 @@ function render(index, focus, link) {
   book.timer = setTimeout(() => { if (current()) closeBook(true); }, 15000);
   const layout = { width: Math.max(1, Math.min(1000, stage.clientWidth)), height: Math.max(1, stage.clientHeight),
     dpr: devicePixelRatio, zoom: book.zoom, rotation: book.rotation };
+  function updatePosition() {
+    $("position").value = `${index + 1} / ${book.meta.pages}`;
+    $("toc-list").querySelector("[aria-current]")?.removeAttribute("aria-current");
+    book.link.setAttribute("aria-current", "true");
+  }
+  function unavailable(message) {
+    if (!current()) return;
+    clearTimeout(book.timer);
+    book.port?.close();
+    book.port = null;
+    book.meta.restored = false;
+    const track = $("track"), slot = track.children[index];
+    track.querySelector("iframe")?.remove();
+    track.style.transform = `translateX(${-slot.offsetLeft}px)`;
+    const panel = document.createElement("section");
+    panel.id = "unavailable";
+    const reason = document.createElement("p");
+    reason.textContent = message;
+    panel.append(reason);
+    function action(label, run) {
+      const button = document.createElement("button");
+      button.textContent = label;
+      button.onclick = run;
+      panel.append(button);
+    }
+    action("返回目录", () => contents(true));
+    if (book.focus?.fragment) action("打开章首", () => render(index, null));
+    if (index + 1 < book.meta.pages) action("继续下一章", () => render(index + 1));
+    slot.append(panel);
+    $("less").disabled = $("more").disabled = true;
+    updatePosition();
+    notice("本章未显示，进度未更新", true);
+    state.state = "unavailable";
+  }
   let warning;
   const shown = () => {
     if (!current()) return;
@@ -298,9 +339,7 @@ function render(index, focus, link) {
       if (!current() || result.stale) return;
       clearTimeout(book.timer);
       book.ready = true;
-      $("position").value = `${index + 1} / ${book.meta.pages}`;
-      $("toc-list").querySelector("[aria-current]")?.removeAttribute("aria-current");
-      book.link.setAttribute("aria-current", "true");
+      updatePosition();
       $("mark").disabled = !book.selection;
       if (book.pdf) pageDetails(book);
       overlays(result);
@@ -313,10 +352,27 @@ function render(index, focus, link) {
   };
   request({ type: "render", frame, index, layout, focus: book.focus }, ({ diagnostics, ...data }, pixels) => {
     if (!current()) return;
+    if (epub && data.unavailable) {
+      const reasons = {
+        missing_member: "本章文件缺失。",
+        missing_manifest_item: "找不到本章的替代资源。",
+        cycle: "本章的替代资源存在循环引用。",
+        media_type: "暂不支持本章的内容格式。",
+        bad_encoding: "无法解码本章的内容。",
+        no_text_anchor: "本章没有可显示的内容。",
+        invalid_structure: book.focus?.fragment ? "无法定位到这个目录小节。" : "本章结构有误。",
+      };
+      unavailable(reasons[data.unavailable] ?? "暂时无法显示本章。");
+      return;
+    }
     const entries = diagnostics?.entries ?? [];
     if (entries.some(d => d.outcome === "degraded" &&
         (d.location.asset?.spine ?? d.location.spine) === data.occurrence)) {
       warning = "部分章节资源不可用";
+    } else if (book.meta.tocSource === "spine") {
+      warning = "目录不可用，已按阅读顺序列出";
+    } else if (entries.some(d => d.stage === "navigation" && d.outcome === "degraded")) {
+      warning = "部分目录链接不可用";
     } else if (entries.some(d => d.outcome === "recovered")) {
       warning = "已按兼容模式读取";
     }
@@ -337,12 +393,16 @@ function render(index, focus, link) {
       let mounted = false;
       port1.onmessage = ({ data }) => {
         if (!current()) return;
+        if (data.type === "imageError" && !mounted) {
+          unavailable("此章图片无法解码或不可见。");
+          return;
+        }
         if (data.type === "shown" && !mounted) {
           mounted = true;
           if (book.focus?.point) {
             for (const id of data.sections) {
               const i = book.meta.toc.findIndex(entry => entry.index === index && entry.fragment === id);
-              if (i >= 0) { book.link = $("toc-list").children[i]; break; }
+              if (i >= 0) { book.link = $("toc-list").querySelectorAll("button")[i]; break; }
             }
           }
           shown();

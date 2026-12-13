@@ -42,6 +42,10 @@ body:not([data-format]) .reading, [data-format] #welcome, [data-format] #privacy
 article { flex: 0 0 100%; min-width: 0; padding: clamp(26px, 5vh, 60px) clamp(26px, 7vw, 94px); display: flex; flex-direction: column; gap: 30px; }
 article span { color: #7b7669; font: italic 16px/1.2 Georgia, serif; border-bottom: 1px solid #e8e5dc; padding-bottom: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 iframe { width: 100%; border: none; flex: 1; min-height: 0; }
+#unavailable { margin: auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; overflow: auto; }
+#unavailable p { width: 100%; text-align: center; margin-bottom: 10px; }
+#unavailable button { background: #e6ebe4; }
+#unavailable button:last-child { background: var(--green); color: white; }
 #page { position: relative; flex: none; line-height: 0; }
 canvas { width: 100%; height: 100%; cursor: text; }
 #overlay { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: multiply; }
