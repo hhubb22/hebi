@@ -174,4 +174,6 @@ pub extern "C" fn hebi_outstanding() -> usize {
 }
 
 #[cfg(test)]
+mod epub;
+#[cfg(test)]
 mod peak;

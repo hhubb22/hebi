@@ -14,6 +14,7 @@ mod directory;
 pub mod lines;
 pub mod pages;
 pub mod publication;
+mod text;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -32,6 +33,7 @@ pub enum Error {
     DuplicatePath,
     InvalidContainer,
     InvalidPublication,
+    BadEncoding,
     MissingMember,
     LimitExceeded,
     CorruptMember,
@@ -44,6 +46,7 @@ impl From<&Error> for Cause {
             Error::InvalidZip | Error::InvalidContainer | Error::InvalidPublication => {
                 Self::InvalidStructure
             }
+            Error::BadEncoding => Self::BadEncoding,
             Error::UnsupportedVersion => Self::Version,
             Error::UnsupportedFlags { method: 0, .. } => Self::StoredFlags,
             Error::UnsupportedFlags { .. } => Self::DeflateFlags,
@@ -144,7 +147,7 @@ impl<'a> Container<'a> {
         cancel: &Cancellation,
         options: Options<'a>,
     ) -> Result<Self> {
-        let members = directory::read(source, limits, cancel, options.mode)?;
+        let members = directory::read(source, limits, cancel, options)?;
         let book = Self {
             options,
             source,

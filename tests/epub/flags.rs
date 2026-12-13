@@ -11,7 +11,11 @@ fn options(mode: Mode, log: &Diagnostics) -> Options<'_> {
 fn headers(data: &[u8], path: &str) -> (usize, usize) {
     let central = data
         .windows(46 + path.len())
-        .position(|h| h.starts_with(b"PK\x01\x02") && &h[46..] == path.as_bytes())
+        .position(|h| {
+            h.starts_with(b"PK\x01\x02")
+                && u16::from_le_bytes([h[28], h[29]]) as usize == path.len()
+                && &h[46..] == path.as_bytes()
+        })
         .unwrap();
     let local = u32::from_le_bytes(data[central + 42..central + 46].try_into().unwrap());
     (local as usize, central)
@@ -75,6 +79,53 @@ fn only_report_recovery_after_reading_and_verifying_the_member_once() {
             );
         }
     }
+}
+
+#[test]
+fn flagged_directories_require_an_exact_empty_block_and_matching_headers() {
+    let path = "META-INF/";
+    let mut bytes = fixture(&[(path, b"")], false);
+    let (local, central) = set_flags(&mut bytes, path, 0x0816);
+    let source = MemorySource::new(bytes.clone());
+    let cancel = Cancellation::default();
+    let log = Diagnostics::default();
+    assert!(matches!(
+        Container::open_with_options(
+            &source,
+            Limits::default(),
+            &cancel,
+            options(Mode::Strict, &log)
+        ),
+        Err(Error::UnsupportedFlags { method: 8, .. })
+    ));
+    let log = Diagnostics::default();
+    let book = Container::open_with_options(
+        &source,
+        Limits::default(),
+        &cancel,
+        options(Mode::Compatible, &log),
+    )
+    .unwrap();
+    assert_eq!(book.read(path, &cancel), Err(Error::MissingMember));
+    assert_eq!(log.entries().len(), 1);
+    assert_eq!(log.entries()[0].cause, Cause::DeflateFlags);
+    assert_eq!(log.entries()[0].outcome, Outcome::Recovered);
+    let limits = Limits {
+        compressed_bytes: 1,
+        ..Limits::default()
+    };
+    rejects(bytes.clone(), XML, limits, Error::LimitExceeded);
+    let mut wrong = bytes.clone();
+    put16(&mut wrong, local + 6, 0x0806);
+    rejects(wrong, XML, Limits::default(), Error::InvalidZip);
+    let mut wrong = bytes.clone();
+    put32(&mut wrong, central + 16, 1);
+    rejects(wrong, XML, Limits::default(), Error::InvalidZip);
+    bytes[local + 30 + path.len()] ^= 1;
+    rejects(bytes, XML, Limits::default(), Error::CorruptMember);
+    let mut file = fixture(&[(path, b"x")], false);
+    set_flags(&mut file, path, 0x0816);
+    rejects(file, XML, Limits::default(), Error::InvalidZip);
 }
 
 #[test]

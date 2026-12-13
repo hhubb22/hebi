@@ -181,7 +181,7 @@ fn flag_policy(
         (0, f) if f & !0x0808 == 0 => return Ok(None),
         (8, f) if f & !0x080e == 0 => return Ok(None),
         (0, 0x0816) if name == "mimetype" => Cause::StoredFlags,
-        (8, 0x0816) if !name.ends_with('/') && name != "mimetype" => Cause::DeflateFlags,
+        (8, 0x0816) if name != "mimetype" => Cause::DeflateFlags,
         _ => return Err(Error::Unsupported),
     };
     match mode {
@@ -198,7 +198,7 @@ pub(super) fn read(
     source: &dyn ByteSource,
     limits: Limits,
     cancel: &Cancellation,
-    mode: Mode,
+    options: Options<'_>,
 ) -> Result<BTreeMap<String, Member>> {
     let Directory {
         range,
@@ -248,7 +248,7 @@ pub(super) fn read(
         let size = extend(dword(h, 24), &mut extra)?;
         let compressed = extend(dword(h, 20), &mut extra)?;
         let offset = extend(dword(h, 42), &mut extra)?;
-        let recovery = flag_policy(name, offset, method, flags, mode)?;
+        let recovery = flag_policy(name, offset, method, flags, options.mode)?;
         match word(h, 34) {
             0 => (),
             u16::MAX if dword(take(&mut extra, 4)?, 0) == 0 => (),
@@ -286,6 +286,31 @@ pub(super) fn read(
         end = offset;
         if !name.ends_with('/') {
             members.insert(name.to_owned(), member);
+        } else if let Some(cause) = member.recovery {
+            // Directories are never delivered, so verify this exception here.
+            // 03 00 is the entire empty, final fixed-Huffman Deflate block.
+            if member.compressed != 2 || member.crc != 0 || member.end != min.end + 2 {
+                return Err(Error::InvalidZip);
+            }
+            if member.compressed > limits.compressed_bytes {
+                return Err(Error::LimitExceeded);
+            }
+            if read_member(source, name, &member, cancel)?.1 != [3, 0] {
+                return Err(Error::CorruptMember);
+            }
+            cancel.check()?;
+            if let Some(log) = options.diagnostics {
+                log.record(
+                    Stage::Member,
+                    Location::ZipMember {
+                        offset,
+                        method: member.method,
+                        flags: member.flags,
+                    },
+                    cause,
+                    Outcome::Recovered,
+                );
+            }
         }
     }
     Ok(members)

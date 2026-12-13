@@ -3,25 +3,59 @@ use super::*;
 use std::collections::BTreeSet;
 
 const DAISY: &str = "http://www.daisy.org/z3986/2005/ncx/";
-pub(super) const XHTML: &str = r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">"#;
-pub(super) const NCX: &str = r#"<!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd">"#;
+pub(super) const XHTML: [&str; 3] = [
+    "html",
+    "-//W3C//DTD XHTML 1.1//EN",
+    "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd",
+];
+pub(super) const NCX: [&str; 3] = [
+    "ncx",
+    "-//NISO//DTD ncx 2005-1//EN",
+    "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd",
+];
 
-// Remove only a known external declaration in the prolog. Keep the XML
-// declaration for validation and leave DTD parsing and entity loading off.
-pub(super) fn strip_doctype(bytes: &mut [u8], declaration: &str) {
+const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+
+fn after_space(text: &str) -> Option<&str> {
+    Some(text.strip_prefix(SPACE)?.trim_start_matches(SPACE))
+}
+
+fn doctype_end<'a>(text: &'a str, [root, public, system]: [&str; 3]) -> Option<&'a str> {
+    let text = after_space(text.strip_prefix("<!DOCTYPE")?)?.strip_prefix(root)?;
+    let mut text = after_space(text)?.strip_prefix("PUBLIC")?;
+    for id in [public, system] {
+        let field = after_space(text)?;
+        let quote @ ('\'' | '"') = field.chars().next()? else {
+            return None;
+        };
+        text = field[1..].strip_prefix(id)?.strip_prefix(quote)?;
+    }
+    text.trim_start_matches(SPACE).strip_prefix('>')
+}
+
+// Ignore just the allowlisted declaration. Keep comments, PIs and all
+// unrecognized declarations for normal parsing with DTDs disabled.
+pub(super) fn strip_doctype(bytes: &mut [u8], declaration: [&str; 3]) {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return;
     };
-    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if rest.starts_with("<?xml ")
-        && let Some((_, suffix)) = rest.split_once("?>")
-    {
-        rest = suffix;
+    let mut rest = text.trim_start_matches(SPACE);
+    loop {
+        let suffix = if rest.starts_with("<?") {
+            rest.split_once("?>")
+        } else if rest.starts_with("<!--") {
+            rest.split_once("-->")
+        } else {
+            break;
+        };
+        let Some((_, suffix)) = suffix else {
+            return;
+        };
+        rest = suffix.trim_start_matches(SPACE);
     }
-    rest = rest.trim_start_matches([' ', '\t', '\r', '\n']);
-    if rest.starts_with(declaration) {
-        let start = text.len() - rest.len();
-        bytes[start..start + declaration.len()].fill(b' ');
+    if let Some(tail) = doctype_end(rest, declaration) {
+        let range = text.len() - rest.len()..text.len() - tail.len();
+        bytes[range].fill(b' ');
     }
 }
 
@@ -104,16 +138,14 @@ impl Publication<'_, '_> {
 }
 
 impl Package {
-    pub(super) fn ncx(&self, bytes: &[u8]) -> Result<Vec<TocLink>> {
-        let doc = xml(bytes)?;
+    pub(super) fn ncx(doc: &Document<'_>, links: &mut navigation::Links<'_>) -> Result<()> {
         let root = doc.root_element();
         if !root.has_tag_name((DAISY, "ncx")) {
             return Err(Invalid);
         }
-        let map = child(root, DAISY, "navMap")?;
-        let first = self.first_occurrences();
-        let mut links = Vec::new();
-        let mut remaining = XML_LIMIT as usize;
+        let Some(map) = optional_child(root, DAISY, "navMap")? else {
+            return Ok(());
+        };
         for point in map
             .descendants()
             .filter(|n| n.has_tag_name((DAISY, "navPoint")))
@@ -125,33 +157,18 @@ impl Package {
                 }
                 depth += 1;
             }
-            let label = point
+            let text: String = point
                 .children()
                 .find(|n| n.has_tag_name((DAISY, "navLabel")))
-                .ok_or(Invalid)?;
-            let text: String = child(label, DAISY, "text")?
-                .children()
+                .and_then(|label| child(label, DAISY, "text").ok())
+                .into_iter()
+                .flat_map(|n| n.children())
                 .filter(Node::is_text)
                 .filter_map(|n| n.text())
                 .collect();
-            if text.trim().is_empty() {
-                return Err(Invalid);
-            }
-            let src = attr(child(point, DAISY, "content")?, "src")?;
-            remaining = remaining
-                .checked_sub(self.nav.len())
-                .ok_or(Error::LimitExceeded)?;
-            let (path, fragment) = target(&self.nav, src)?;
-            links.push(TocLink {
-                label: text.trim().to_owned(),
-                depth,
-                occurrence: *first.get(path.as_str()).ok_or(Invalid)?,
-                fragment,
-            });
+            let src = optional_child(point, DAISY, "content")?.and_then(|n| n.attribute("src"));
+            links.push(text.trim().to_owned(), depth, src)?;
         }
-        if links.is_empty() {
-            return Err(Invalid);
-        }
-        Ok(links)
+        Ok(())
     }
 }

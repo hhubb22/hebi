@@ -8,7 +8,10 @@ use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::BTreeMap;
 
 mod epub2;
+mod navigation;
 mod obfuscation;
+
+pub use navigation::{Navigation, TocSource};
 
 pub use epub2::{GuideKind, GuideLink};
 
@@ -136,7 +139,7 @@ impl<'book, 'source> Publication<'book, 'source> {
         }
         // A missing content member is local to its occurrence. The author may
         // provide a fallback, and the TOC must remain usable either way.
-        if !book.members.contains_key(&package.nav) {
+        if book.options.mode == Mode::Strict && !book.members.contains_key(&package.nav) {
             return Err(Error::MissingMember);
         }
         Ok(Self {
@@ -183,24 +186,16 @@ impl<'book, 'source> Publication<'book, 'source> {
         self.spine().iter().filter(|entry| entry.linear)
     }
     pub fn toc(&self, cancel: &Cancellation) -> Result<Vec<TocLink>> {
+        Ok(self.navigation(cancel)?.links)
+    }
+
+    /// Read the TOC and report when the reading order substituted for it.
+    pub fn navigation(&self, cancel: &Cancellation) -> Result<Navigation> {
         self.read_toc(cancel).inspect_err(|e| {
             self.book
                 .options
                 .reject(Stage::Navigation, Location::Navigation, e)
         })
-    }
-
-    fn read_toc(&self, cancel: &Cancellation) -> Result<Vec<TocLink>> {
-        let mut bytes = read_xml(self.book, self.nav_path(), cancel)?;
-        let links = match self.version() {
-            Version::Epub2 => {
-                epub2::strip_doctype(&mut bytes, epub2::NCX);
-                self.package.ncx(&bytes)?
-            }
-            Version::Epub3 => self.package.toc(&bytes)?,
-        };
-        cancel.check()?;
-        Ok(links)
     }
 }
 
@@ -209,11 +204,11 @@ pub(super) fn read_xml(book: &Container<'_>, path: &str, cancel: &Cancellation) 
     if book.members.get(path).ok_or(Error::MissingMember)?.size > XML_LIMIT {
         return Err(Error::LimitExceeded);
     }
-    book.read(path, cancel)
+    super::text::xml(book.read(path, cancel)?, XML_LIMIT as usize, cancel)
 }
 
 pub(super) fn xml(bytes: &[u8]) -> Result<Document<'_>> {
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::Unsupported)?;
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::BadEncoding)?;
     let doc = Document::parse_with_options(
         text,
         ParsingOptions {
@@ -226,11 +221,17 @@ pub(super) fn xml(bytes: &[u8]) -> Result<Document<'_>> {
         roxmltree::Error::NodesLimitReached => Error::LimitExceeded,
         _ => Invalid,
     })?;
-    if doc
-        .descendants()
-        .any(|node| node.ancestors().nth(128).is_some())
-    {
-        return Err(Error::LimitExceeded);
+    for node in doc.descendants() {
+        if node.ancestors().nth(128).is_some() {
+            return Err(Error::LimitExceeded);
+        }
+        // Only the leading XML declaration may name an encoding.
+        if node
+            .pi()
+            .is_some_and(|pi| pi.target.eq_ignore_ascii_case("xml"))
+        {
+            return Err(Invalid);
+        }
     }
     Ok(doc)
 }
@@ -242,8 +243,16 @@ fn attr<'a>(node: Node<'a, '_>, name: &str) -> Result<&'a str> {
 }
 
 pub(super) fn child<'a, 'i>(parent: Node<'a, 'i>, ns: &str, tag: &str) -> Result<Node<'a, 'i>> {
+    optional_child(parent, ns, tag)?.ok_or(Invalid)
+}
+
+fn optional_child<'a, 'i>(
+    parent: Node<'a, 'i>,
+    ns: &str,
+    tag: &str,
+) -> Result<Option<Node<'a, 'i>>> {
     let mut children = parent.children().filter(|n| n.has_tag_name((ns, tag)));
-    let first = children.next().ok_or(Invalid)?;
+    let first = children.next();
     if children.next().is_some() {
         return Err(Invalid);
     }
@@ -479,8 +488,7 @@ impl Package {
         first
     }
 
-    fn toc(&self, bytes: &[u8]) -> Result<Vec<TocLink>> {
-        let doc = xml(bytes)?;
+    fn toc(&self, doc: &Document<'_>, links: &mut navigation::Links<'_>) -> Result<()> {
         let root = doc.root_element();
         if !root.has_tag_name((HTML, "html")) {
             return Err(Invalid);
@@ -490,23 +498,19 @@ impl Package {
                 && n.attribute((OPS, "type"))
                     .is_some_and(|t| t.split_ascii_whitespace().any(|p| p == "toc"))
         });
-        let list = child(nav.next().ok_or(Invalid)?, HTML, "ol")?;
+        let Some(toc) = nav.next() else {
+            return Ok(());
+        };
         if nav.next().is_some() {
             return Err(Invalid);
         }
-        let first = self.first_occurrences();
-        let mut links = Vec::new();
-        let mut remaining = XML_LIMIT as usize;
+        let Some(list) = optional_child(toc, HTML, "ol")? else {
+            return Ok(());
+        };
         for a in list.descendants().filter(|n| n.has_tag_name((HTML, "a"))) {
             if a.ancestors().skip(1).any(|n| n.has_tag_name((HTML, "a"))) {
                 return Err(Invalid);
             }
-            let href = attr(a, "href")?;
-            remaining = remaining
-                .checked_sub(self.nav.len())
-                .ok_or(Error::LimitExceeded)?;
-            let (path, fragment) = target(&self.nav, href)?;
-            let occurrence = *first.get(path.as_str()).ok_or(Invalid)?;
             let depth = a
                 .ancestors()
                 .take_while(|n| *n != list)
@@ -519,17 +523,9 @@ impl Package {
                 .collect::<String>()
                 .trim()
                 .to_owned();
-            links.push(TocLink {
-                label,
-                depth,
-                occurrence,
-                fragment,
-            });
+            links.push(label, depth, a.attribute("href"))?;
         }
-        if links.is_empty() {
-            return Err(Invalid);
-        }
-        Ok(links)
+        Ok(())
     }
 }
 
@@ -661,12 +657,17 @@ mod tests {
             .map(|o| o.id)
             .collect();
         assert_eq!(linear, [OccurrenceId(1), OccurrenceId(2)]);
-        let toc=pkg.toc(br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:e="http://www.idpf.org/2007/ops">
+        let doc = xml(
+            br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:e="http://www.idpf.org/2007/ops">
          <body><nav e:type="toc"><ol><li><span>Part</span><ol><li>
          <a href="../text/a%20b.xhtml#sec%201">A <b>chapter</b></a>
-         </li></ol></li></ol></nav></body></html>"#).unwrap();
+         </li></ol></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        let mut links = navigation::Links::new(&pkg, Mode::Strict);
+        pkg.toc(&doc, &mut links).unwrap();
         assert_eq!(
-            toc,
+            links.items,
             [TocLink {
                 label: "A chapter".into(),
                 depth: 1,

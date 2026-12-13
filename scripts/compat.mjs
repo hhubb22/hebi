@@ -7,7 +7,7 @@ const module = await WebAssembly.compile(readFileSync(process.argv[2]));
 const inputs = JSON.parse(readFileSync(0, "utf8"));
 const layout = { width: 800, height: 600, dpr: 1, zoom: 1, rotation: 0 };
 
-async function run(bytes, mode, checkToc) {
+async function run(bytes, mode, checkToc, checkPdf) {
   let navigation;
   const api = (await WebAssembly.instantiate(module)).exports;
   const sha = createHash("sha256").update(bytes).digest("hex");
@@ -26,20 +26,28 @@ async function run(bytes, mode, checkToc) {
       navigation = { pages: reply.meta.pages, toc: reply.meta.toc };
     }
     if (command.type === "render") {
+      if (reply.unavailable) {
+        const reason = diagnostics.entries.at(-1);
+        if (reason?.outcome !== "rejected" || reason.cause !== reply.unavailable) throw Error("missing failure reason");
+        return { stage: "render", result: "rejected", error: reason.code, diagnostics };
+      }
       if (reply.xhtml) {
         return { stage: "render", result: "xhtml", assets: Object.keys(reply.assets).length, diagnostics, navigation };
       }
       if (reply.page && image?.length === reply.width * reply.height * 4 && image.some(x => x !== 255)) {
-        return { stage: "render", result: "pixels", page: reply.page, diagnostics };
+        const { declaredStartxref, startxref, physicalXref, revisionSources, recovery, writebackDenied } = reply;
+        const pdf = checkPdf ? { sha256: sha, declaredStartxref, startxref, physicalXref,
+          revisionSources, recovery, writebackDenied } : undefined;
+        return { stage: "render", result: "pixels", page: reply.page, diagnostics, pdf };
       }
       throw Error("no chapter or nonblank pixel buffer");
     }
   }
 }
 
-for (const { id, data, mode, checkToc } of inputs) {
+for (const { id, data, mode, checkToc, checkPdf } of inputs) {
   try {
-    const observation = await run(Buffer.from(data, "base64"), mode, checkToc);
+    const observation = await run(Buffer.from(data, "base64"), mode, checkToc, checkPdf);
     console.log(JSON.stringify({ id, mode, ...observation }));
   } catch (e) {
     console.log(JSON.stringify({ id, mode, failure: e.message }));

@@ -3,6 +3,7 @@
 import base64
 import io
 import struct
+import zlib
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 
@@ -113,6 +114,76 @@ def dual_navigation(version="2.0", flags=None):
     }, flags)
 
 
+def image_book():
+    """Two-color PNG, repeated cover, inline text and a deliberately broken tail."""
+    def chunk(kind, payload):
+        return (struct.pack(">I", len(payload)) + kind + payload
+                + struct.pack(">I", zlib.crc32(kind + payload)))
+
+    header = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 80, 40, 8, 2, 0, 0, 0))
+    row = b"\0" + b"\xf0\x28\x10" * 40 + b"\x10\x60\xe0" * 40
+    png = header + chunk(b"IDAT", zlib.compress(row * 40)) + chunk(b"IEND", b"")
+
+    def chapter(body):
+        return ('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Images</title></head>'
+                f'<body>{body}</body></html>')
+
+    return pack({
+        "mimetype": "application/epub+zip",
+        "META-INF/container.xml": (
+            '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="p.opf" media-type="application/oebps-package+xml"/>'
+            '</rootfiles></container>'
+        ),
+        "p.opf": (
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="uid">urn:hebi:images</dc:identifier><dc:title>Images</dc:title>'
+            '<dc:language>en</dc:language></metadata><manifest>'
+            '<item id="front" href="front.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="text" href="text.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="back" href="back.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="bad" href="bad.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="pic" href="pic.png" media-type="image/png"/>'
+            '<item id="broken" href="broken.png" media-type="image/png"/>'
+            '<item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest>'
+            '<spine toc="toc"><itemref idref="front"/><itemref idref="text"/><itemref idref="back"/>'
+            '<itemref idref="front" id="again"/><itemref idref="bad"/></spine></package>'
+        ),
+        "toc.ncx": (
+            '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
+            '<head><meta name="dtb:uid" content="urn:hebi:images"/></head>'
+            '<docTitle><text>Images</text></docTitle><navMap>'
+            '<navPoint id="t"><navLabel><text>Text</text></navLabel>'
+            '<content src="text.xhtml"/></navPoint></navMap></ncx>'
+        ),
+        "front.xhtml": chapter(
+            '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+            'width="100%" height="100%" preserveAspectRatio="xMidYMid meet" viewBox="0 0 80 40">'
+            '<image width="80" height="40" xlink:href="pic.png"/></svg>'
+        ),
+        "text.xhtml": chapter('<img src="pic.png" alt=""/><p>Blue moon</p>'),
+        "back.xhtml": chapter(' <img src="pic.png" alt="Back"/> '),
+        "bad.xhtml": chapter('<img src="broken.png" alt="Broken"/>'),
+        "pic.png": png,
+        "broken.png": header,
+    })
+
+
+def isolated_chapters():
+    with ZipFile(io.BytesIO(dual_navigation())) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    files["OPS/p.opf"] = files["OPS/p.opf"].replace(b'id="b"', b'id="b" fallback="b"')
+    del files["OPS/b.xhtml"]
+    path = "OPS/index/toc.ncx"
+    files[path] = files[path].replace(
+        b"<navMap>",
+        b'<navMap><navPoint id="cover"><navLabel><text>Cover</text></navLabel>'
+        b'<content src="../missing.xhtml"/></navPoint>',
+    ).replace(b'../a.xhtml#intro', b'../a.xhtml#unknown')
+    return pack(files)
+
+
 def pdf(version="1.7"):
     data = bytearray(f"%PDF-{version}\n".encode())
     offsets = []
@@ -149,9 +220,11 @@ def synthetic():
         "deflate-0816": epub(flags={"c.xhtml": 0x0816}),
         "v2-attr": epub(version="2.0"),
         "bad-link": epub(link="x.xhtml"),
+        "isolated-chapters": isolated_chapters(),
         "svg-wrapper": epub(body=text + svg),
         "img-text": epub(body=text + image),
         "img-only": epub(body=image),
+        "image-book": image_book(),
         "padded-version": epub(version=" 3.0 "),
         "missing-image": epub(body=text + image, missing=True),
         "bad-crc": epub().replace(b"application/epub+zip", b"application/epub+ziP", 1),

@@ -9,7 +9,7 @@ use std::{fs, path::PathBuf, time::Instant};
 #[path = "../../tests/eink_replay/meter.rs"]
 mod meter;
 
-fn request(view: u64, frame: u64, command: Value) -> (u64, Value) {
+pub(super) fn request(view: u64, frame: u64, command: Value) -> (u64, Value) {
     let data = serde_json::to_vec(&command).unwrap();
     // SAFETY: The serialized command stays alive until the synchronous return.
     let buffer = unsafe { hebi_call(VERSION, view, frame, data.as_ptr(), data.len()) };
