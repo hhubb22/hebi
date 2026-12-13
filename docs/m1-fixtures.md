@@ -102,9 +102,11 @@ python -B scripts/m1_matrix.py --prepared target/m1-inputs --web target/m1-web.j
 
 ```sh
 export HEBI_MATRIX_INPUTS="$PWD/target/m1-inputs"
-cargo test --locked --release --example desktop_probe -- --ignored --test-threads=1 --nocapture
+cargo test --locked --release --example desktop_probe three_jumps -- --ignored --test-threads=1 --nocapture
 node examples/web/memory.mjs target/m1-inputs
 ```
+
+指定 `three_jumps` 只运行这组计量。[EPUB 2 的 32 项重开测试](epub-hosts.md#复跑)另需设置 `HEBI_EPUB_32`。
 
 [原生计量](../hosts/desktop/peak.rs)使用测试进程的全局分配器，统计请求的活跃堆字节。记录从打开、取回首屏和软件确认到再跳三次的峰值，包含输入快照与测试开销，不含 UI 进程。RTL 为 1→2→3→4，PDF 为 1→2→3→1。[浏览器计量](../examples/web/memory.mjs)在测试 Worker 暴露只读容量计数，PDF 第三次跳转退到第 2 页。记录 4 次显示后的 WASM 线性内存容量，关闭页面后丢弃上下文。
 
