@@ -8,7 +8,7 @@ aes = { version = "0.8.4", features = ["zeroize"] }
 caseless = "0.2.2"
 cbc = { version = "0.1.2", features = ["zeroize"] }
 crc32fast = "1.5.6"
-flate2 = "1.1.11"
+miniz_oxide = "0.9"
 pdfrum-common = "0.6.0"
 pdfrum-type1 = "0.6.0"
 roxmltree = "0.21"
@@ -24,9 +24,6 @@ unicode-normalization = "0.1.26"
 unicode-segmentation = "1.12"
 unicode-vo = "0.1.0"
 zeroize = "1.8"
-
-[dev-dependencies]
-miniz_oxide = "0.9"
 
 [[example]]
 name = "desktop_probe"

@@ -369,3 +369,273 @@ fn duplicate_kid_cycle_and_entries_limit_are_preserved_with_cache() {
     let limited_tree = limited_pdf.page_tree(&cancel).unwrap();
     assert_eq!(limited_tree.page(0, &cancel), Err(Error::Limit));
 }
+
+mod incremental_reads {
+    use super::*;
+    use hebi::source::ByteSource;
+    use std::cell::RefCell;
+    use std::ops::Range;
+
+    struct CountingSource {
+        inner: MemorySource,
+        reads: RefCell<Vec<Range<u64>>>,
+    }
+
+    impl CountingSource {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self {
+                inner: MemorySource::new(bytes),
+                reads: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn clear(&self) {
+            self.reads.borrow_mut().clear();
+        }
+
+        fn reads(&self) -> Vec<Range<u64>> {
+            self.reads.borrow().clone()
+        }
+    }
+
+    impl ByteSource for CountingSource {
+        fn size(&self) -> u64 {
+            self.inner.size()
+        }
+
+        fn read(&self, range: Range<u64>, cancel: &Cancellation) -> Result<Vec<u8>, ReadError> {
+            self.reads.borrow_mut().push(range.clone());
+            self.inner.read(range, cancel)
+        }
+    }
+
+    struct TargetedShortRead {
+        inner: MemorySource,
+        target_start: u64,
+    }
+
+    impl ByteSource for TargetedShortRead {
+        fn size(&self) -> u64 {
+            self.inner.size()
+        }
+
+        fn read(&self, range: Range<u64>, cancel: &Cancellation) -> Result<Vec<u8>, ReadError> {
+            let mut data = self.inner.read(range.clone(), cancel)?;
+            if range.start == self.target_start && !data.is_empty() {
+                data.pop();
+            }
+            Ok(data)
+        }
+    }
+
+    fn raw_document(raw_objects: &[&str]) -> Vec<u8> {
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut offsets = String::new();
+        for raw in raw_objects {
+            offsets.push_str(&format!("{:010} 00000 n\r\n", pdf.len()));
+            pdf.push_str(raw);
+            if !raw.ends_with('\n') {
+                pdf.push('\n');
+            }
+        }
+        let xref = pdf.len();
+        let size = raw_objects.len() + 1;
+        pdf.push_str(&format!(
+            "xref\n0 {size}\n0000000000 65535 f\r\n{offsets}trailer\n<</Size {size}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n"
+        ));
+        pdf.into_bytes()
+    }
+
+    #[test]
+    fn large_direct_object_reads_only_unread_suffixes() {
+        let large = format!("({})", "x".repeat(131_072));
+        let pad = format!("({})", "p".repeat(200_000));
+        let source = document(&[CATALOG, CHILD, &large, &pad]);
+        let cancel = Cancellation::default();
+        let bytes = source.read(0..source.size(), &cancel).unwrap();
+        let counting = CountingSource::new(bytes);
+        let pdf = Bootstrap::open(&counting, &cancel, Limits::default()).unwrap();
+
+        counting.clear();
+        let value = pdf.object((3, 0), &cancel).unwrap();
+        assert_eq!(value.len(), 131_074);
+
+        let reads = counting.reads();
+        assert_eq!(reads.len(), 7);
+        let total: u64 = reads.iter().map(|r| r.end - r.start).sum();
+        assert_eq!(total, 262_144);
+        for pair in reads.windows(2) {
+            assert_eq!(pair[0].end, pair[1].start, "overlapping or gapped reads");
+        }
+    }
+
+    #[test]
+    fn malformed_direct_objects_fail_fast_in_first_read() {
+        let padding = " ".repeat(65_536);
+        let cases = [
+            format!("99 0 obj\n123\nendobj\n{padding}"),
+            format!("3 0 bad\n123\nendobj\n{padding}"),
+            format!("3 0 obj\n>>\nendobj\n{padding}"),
+            format!("3 0 obj\n123\nbogus\n{padding}"),
+        ];
+        let cancel = Cancellation::default();
+        for malformed in &cases {
+            let bytes = raw_document(&[
+                &format!("1 0 obj\n{CATALOG}\nendobj\n"),
+                &format!("2 0 obj\n{CHILD}\nendobj\n"),
+                malformed,
+            ]);
+            let counting = CountingSource::new(bytes);
+            let pdf = Bootstrap::open(&counting, &cancel, Limits::default()).unwrap();
+
+            counting.clear();
+            assert_eq!(pdf.object((3, 0), &cancel), Err(Error::Invalid));
+            let reads = counting.reads();
+            assert_eq!(reads.len(), 1);
+            assert_eq!(reads[0].end - reads[0].start, 4096);
+        }
+    }
+
+    #[test]
+    fn tokens_split_across_4096_byte_boundary() {
+        let cancel = Cancellation::default();
+        let trailing = format!("4 0 obj\n({})\nendobj\n", "t".repeat(8192));
+
+        // 1. `endobj` split across 4096 bytes (`end|obj`).
+        let header = "3 0 obj\n(";
+        let filler = "a".repeat(4096 - header.len() - 5); // `)\nend` = 5 bytes -> `end` ends at 4096
+        let obj1 = format!("{header}{filler})\nendobj\n");
+        assert_eq!(&obj1.as_bytes()[4093..4099], b"endobj");
+        let bytes = raw_document(&[
+            &format!("1 0 obj\n{CATALOG}\nendobj\n"),
+            &format!("2 0 obj\n{CHILD}\nendobj\n"),
+            &obj1,
+            &trailing,
+        ]);
+        let source = MemorySource::new(bytes);
+        let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+        assert_eq!(pdf.object((3, 0), &cancel).unwrap().len(), filler.len() + 2);
+
+        // 2. `>>` split across 4096 bytes (`>|>`).
+        let dict_prefix = "3 0 obj\n<</K (";
+        let dict_fill = "b".repeat(4096 - dict_prefix.len() - 2); // `)>` = 2 bytes -> first `>` at 4095
+        let obj2 = format!("{dict_prefix}{dict_fill})>>\nendobj\n");
+        assert_eq!(&obj2.as_bytes()[4095..4097], b">>");
+        let bytes = raw_document(&[
+            &format!("1 0 obj\n{CATALOG}\nendobj\n"),
+            &format!("2 0 obj\n{CHILD}\nendobj\n"),
+            &obj2,
+            &trailing,
+        ]);
+        let source = MemorySource::new(bytes);
+        let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+        assert!(pdf.object((3, 0), &cancel).unwrap().ends_with(b">>"));
+
+        // 3. Indirect reference `10 0 R` split at multiple offsets across 4096 bytes.
+        for split in 1..=6 {
+            let prefix = "3 0 obj\n[(";
+            let ref_str = "10 0 R";
+            let pad_len = 4096 - prefix.len() - 2 - split; // `)` + ` ` = 2 bytes
+            let obj = format!("{prefix}{}) {ref_str}]\nendobj\n", "c".repeat(pad_len));
+            assert_eq!(&obj.as_bytes()[4096 - split..4096 - split + 6], b"10 0 R");
+            let bytes = raw_document(&[
+                &format!("1 0 obj\n{CATALOG}\nendobj\n"),
+                &format!("2 0 obj\n{CHILD}\nendobj\n"),
+                &obj,
+                &trailing,
+            ]);
+            let source = MemorySource::new(bytes);
+            let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+            let value = pdf.object((3, 0), &cancel).unwrap();
+            assert!(value.ends_with(b"10 0 R]"), "split={split}");
+        }
+
+        // 4. `stream\r\n` split as `stream\r|\n` across 4096 bytes.
+        let s_prefix = "3 0 obj\n<</Length 3/Pad (";
+        // `)>>\nstream\r` = 11 bytes -> `\r` at index 4095, `\n` at index 4096
+        let s_fill = "d".repeat(4096 - s_prefix.len() - 11);
+        let obj4 = format!("{s_prefix}{s_fill})>>\nstream\r\nabc\nendstream\nendobj\n");
+        assert_eq!(&obj4.as_bytes()[4089..4097], b"stream\r\n");
+        let bytes = raw_document(&[
+            &format!("1 0 obj\n{CATALOG}\nendobj\n"),
+            &format!("2 0 obj\n{CHILD}\nendobj\n"),
+            &obj4,
+            &trailing,
+        ]);
+        let source = MemorySource::new(bytes);
+        let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+        let stream = pdf.stream((3, 0), &cancel).unwrap();
+        assert_eq!(stream.data, b"abc");
+
+        // 5. `obj` split as `ob|j` across 4096 bytes.
+        let header_spaces = " ".repeat(4096 - "3 0 ".len() - 2);
+        let obj5 = format!("3 0 {header_spaces}obj\n42\nendobj\n");
+        assert_eq!(&obj5.as_bytes()[4094..4097], b"obj");
+        let bytes = raw_document(&[
+            &format!("1 0 obj\n{CATALOG}\nendobj\n"),
+            &format!("2 0 obj\n{CHILD}\nendobj\n"),
+            &obj5,
+            &trailing,
+        ]);
+        let source = MemorySource::new(bytes);
+        let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+        assert_eq!(pdf.object((3, 0), &cancel).unwrap(), b"42");
+    }
+
+    #[test]
+    fn truncated_object_distinguishes_eof_from_section_limit() {
+        let cancel = Cancellation::default();
+
+        // Unclosed dictionary padded with spaces exceeding section_bytes -> Error::Limit,
+        // reading only section_bytes total (no duplicate reads).
+        let unclosed = format!("3 0 obj\n<< /Broken {}", " ".repeat(20_000));
+        let bytes = raw_document(&[
+            &format!("1 0 obj\n{CATALOG}\nendobj\n"),
+            &format!("2 0 obj\n{CHILD}\nendobj\n"),
+            &unclosed,
+        ]);
+        let counting = CountingSource::new(bytes);
+        let limits = Limits {
+            section_bytes: 16_384,
+            ..Limits::default()
+        };
+        let pdf = Bootstrap::open(&counting, &cancel, limits).unwrap();
+        counting.clear();
+        assert_eq!(pdf.object((3, 0), &cancel), Err(Error::Limit));
+        let reads = counting.reads();
+        let total: u64 = reads.iter().map(|r| r.end - r.start).sum();
+        assert_eq!(total, 16_384);
+        for pair in reads.windows(2) {
+            assert_eq!(pair[0].end, pair[1].start);
+        }
+
+        // Truncated object reaching EOF within section_bytes -> Error::Invalid.
+        let bytes = raw_document(&[
+            &format!("1 0 obj\n{CATALOG}\nendobj\n"),
+            &format!("2 0 obj\n{CHILD}\nendobj\n"),
+            "3 0 obj\n(unclosed string",
+        ]);
+        let source = MemorySource::new(bytes);
+        let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+        assert_eq!(pdf.object((3, 0), &cancel), Err(Error::Invalid));
+    }
+
+    #[test]
+    fn short_read_from_byte_source_returns_short_read_error() {
+        let cancel = Cancellation::default();
+        let base = document(&[CATALOG, CHILD, "42"]);
+        let pdf_plain = Bootstrap::open(&base, &cancel, Limits::default()).unwrap();
+        let hebi::pdf::Entry::Direct { offset, .. } = pdf_plain.entry(3).unwrap() else {
+            panic!("expected direct entry");
+        };
+        let source = TargetedShortRead {
+            inner: base,
+            target_start: offset.0,
+        };
+        let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+        assert_eq!(
+            pdf.object((3, 0), &cancel),
+            Err(Error::Read(ReadError::ShortRead))
+        );
+    }
+}

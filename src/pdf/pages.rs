@@ -87,14 +87,8 @@ fn parse_kids(bytes: &[u8]) -> Result<Vec<ObjectRef>> {
         if children.consume(b"]") {
             return Ok(kids);
         }
-        kids.push(reference(&mut children)?);
+        kids.push(children.reference()?);
     }
-}
-
-pub(super) fn reference(input: &mut Cursor<'_>) -> Result<ObjectRef> {
-    let id = (input.number()?.try_into()?, input.number()?.try_into()?);
-    input.expect(b"R")?;
-    Ok(id)
 }
 
 fn required<'a>(dict: &Dict<'a>, key: &[u8]) -> Result<&'a [u8]> {
@@ -125,25 +119,41 @@ pub(super) enum Object {
     },
 }
 
-pub(super) fn direct(bytes: &[u8], id: ObjectRef, offset: Physical, eof: bool) -> Result<Object> {
+fn direct_partial(
+    bytes: &[u8],
+    id: ObjectRef,
+    offset: Physical,
+    eof: bool,
+) -> std::result::Result<Object, syntax::ParseError> {
     let mut input = Cursor(bytes);
-    if input.number()? != u64::from(id.0) || input.number()? != u64::from(id.1) {
-        return Err(Error::Invalid);
+    if input.number_partial(eof)? != u64::from(id.0)
+        || input.number_partial(eof)? != u64::from(id.1)
+    {
+        return Err(syntax::ParseError::Error(Error::Invalid));
     }
-    input.expect(b"obj")?;
-    let value = input.value(0)?;
-    match input.token()? {
+    input.expect_partial(b"obj", eof)?;
+    let value = input.value_partial(0, eof)?;
+    match input.token_partial(eof)? {
         b"stream" if value.starts_with(b"<<") => {
-            input.stream_eol()?;
+            input.stream_eol_partial(eof)?;
             let prefix = (bytes.len() - input.0.len()) as u64;
             Ok(Object::Stream {
                 dictionary: value.to_vec(),
-                start: Physical(offset.0.checked_add(prefix).ok_or(Error::Bounds)?),
+                start: Physical(
+                    offset
+                        .0
+                        .checked_add(prefix)
+                        .ok_or(syntax::ParseError::Error(Error::Bounds))?,
+                ),
             })
         }
-        b"endobj" if eof || !input.0.is_empty() => Ok(Object::Value(value.to_vec())),
-        _ => Err(Error::Invalid),
+        b"endobj" => Ok(Object::Value(value.to_vec())),
+        _ => Err(syntax::ParseError::Error(Error::Invalid)),
     }
+}
+
+pub(super) fn direct(bytes: &[u8], id: ObjectRef, offset: Physical, eof: bool) -> Result<Object> {
+    direct_partial(bytes, id, offset, eof).map_err(syntax::ParseError::into_error)
 }
 
 impl<'src> Bootstrap<'src> {
@@ -181,22 +191,38 @@ impl<'src> Bootstrap<'src> {
             Some(Entry::Direct { offset, generation }) if generation == id.1 => {
                 let available = self.source.size() - offset.0;
                 let limit = available.min(self.limits.section_bytes as u64);
-                let mut size = limit.min(4096);
+                let mut target = limit.min(4096);
+                let mut buf = Vec::new();
                 loop {
-                    let bytes = self.source.read(offset.0..offset.0 + size, cancel)?;
-                    cancel.check()?;
-                    match direct(&bytes, id, offset, size == available) {
-                        Err(Error::Invalid) if size < limit => {
-                            size = limit.min(size.saturating_mul(2))
+                    let read_start = offset.0 + buf.len() as u64;
+                    let expected = (target - buf.len() as u64) as usize;
+                    if expected > 0 {
+                        let chunk = self.source.read(read_start..offset.0 + target, cancel)?;
+                        cancel.check()?;
+                        if chunk.len() != expected {
+                            return Err(Error::Read(ReadError::ShortRead));
                         }
-                        Err(Error::Invalid) if size < available => return Err(Error::Limit),
+                        if buf.is_empty() {
+                            buf = chunk;
+                        } else {
+                            buf.extend_from_slice(&chunk);
+                        }
+                    }
+                    match direct_partial(&buf, id, offset, target == available) {
+                        Err(syntax::ParseError::Incomplete) if target < limit => {
+                            target = limit.min(target.saturating_mul(2));
+                        }
+                        Err(syntax::ParseError::Incomplete) if target < available => {
+                            return Err(Error::Limit);
+                        }
+                        Err(syntax::ParseError::Incomplete) => return Err(Error::Invalid),
+                        Err(syntax::ParseError::Error(error)) => return Err(error),
                         Ok(mut object) => {
                             if let Some(key) = key {
                                 key.strings(&mut object, self.limits.section_bytes, cancel)?;
                             }
                             return Ok(object);
                         }
-                        result => return result,
                     }
                 }
             }
@@ -220,7 +246,7 @@ impl<'src> Bootstrap<'src> {
         let mut bytes = value.to_vec();
         let mut seen: BTreeSet<_> = owner.into_iter().collect();
         while bytes.first().is_some_and(u8::is_ascii_digit) && bytes.ends_with(b"R") {
-            let id = reference(&mut Cursor(&bytes))?;
+            let id = Cursor(&bytes).reference()?;
             if !seen.insert(id) {
                 return Err(Error::Cycle);
             }
@@ -262,7 +288,7 @@ impl<'src> Bootstrap<'src> {
                 _ => return Err(Error::Invalid),
             }
         }
-        let root = reference(&mut Cursor(required(&catalog, b"/Pages")?))?;
+        let root = Cursor(required(&catalog, b"/Pages")?).reference()?;
         let bytes = self.object(root, cancel)?;
         let node = Cursor(&bytes).dict()?;
         if required(&node, b"/Type")? != b"/Pages" || node.get(b"/Parent").is_some() {
@@ -437,7 +463,7 @@ impl PageTree<'_, '_> {
                         }
                         let child_bytes = self.pdf.object(id, cancel)?;
                         let dict = Cursor(&child_bytes).dict()?;
-                        if reference(&mut Cursor(required(&dict, b"/Parent")?))? != current {
+                        if Cursor(required(&dict, b"/Parent")?).reference()? != current {
                             return Err(Error::Invalid);
                         }
                         let branch = match required(&dict, b"/Type")? {
@@ -565,5 +591,21 @@ impl PageTree<'_, '_> {
             user_unit,
             resources,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::MemorySource;
+
+    #[test]
+    fn zero_section_bytes_returns_limit_without_looping() {
+        let cancel = Cancellation::default();
+        let pdf_bytes = b"%PDF-1.7\n1 0 obj\n42\nendobj\nxref\n0 2\n0000000000 65535 f\r\n0000000009 00000 n\r\ntrailer\n<</Size 2/Root 1 0 R>>\nstartxref\n27\n%%EOF\n";
+        let source = MemorySource::new(pdf_bytes.to_vec());
+        let mut pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+        pdf.limits.section_bytes = 0;
+        assert_eq!(pdf.object((1, 0), &cancel), Err(Error::Limit));
     }
 }
