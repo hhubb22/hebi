@@ -5,9 +5,13 @@ import { createRequire } from "node:module";
 import { once } from "node:events";
 
 const { chromium } = createRequire(import.meta.url)("../../target/web-test/node_modules/playwright-core");
+const baseCss = readFileSync("assets/reader-base.css", "utf8");
+const readerHtml = readFileSync("examples/web/reader.html", "utf8")
+  .replace("/* @hebi-reader-base-css */", baseCss);
 const assets = new Map([
-  ["/", ["text/html", '<!doctype html><meta charset="utf-8"><body><script type="module" src="/probe.js"></script>']],
-  ["/reader.html", ["text/html", readFileSync("examples/web/reader.html")]],
+  ["/", ["text/html", '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/reader-base.css"><body><script type="module" src="/probe.js"></script>']],
+  ["/reader-base.css", ["text/css", baseCss]],
+  ["/reader.html", ["text/html", readerHtml]],
   ["/probe.js", ["text/javascript", readFileSync("examples/web/probe.js")]],
   ["/worker.js", ["text/javascript", readFileSync("examples/web/worker.js")]],
   ["/cpu.wasm", ["application/wasm", readFileSync("target/wasm32-unknown-unknown/release/examples/web_cpu.wasm")]],

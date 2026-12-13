@@ -1,7 +1,9 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
-<style>body { margin: 0; font: 16px/24px monospace; }</style>
+<style>/* @hebi-reader-base-css */</style>
+<style>body { font-family: monospace; font-size: var(--hebi-font-size, 1rem); line-height: var(--hebi-line-height, 1.5); }</style>
 <article></article>
 <script>
 // Only this trusted adapter runs. Publication text is never parsed as markup.
@@ -33,15 +35,15 @@ addEventListener("message", event => {
         return;
       }
       // Cross-process frames can observe the resize after the message.
-      if (innerWidth !== data.width) {
+      if (typeof data.width === "number" && Math.abs(innerWidth - data.width) > 1) {
         await new Promise(resolve => {
           const observer = new ResizeObserver(() => {
-            if (innerWidth === data.width) {
+            if (Math.abs(innerWidth - data.width) <= 1) {
               observer.disconnect();
               resolve();
             }
           });
-          observer.observe(article);
+          observer.observe(document.documentElement);
         });
       }
       const range = document.createRange();

@@ -204,7 +204,8 @@ public final class ReadingView: NSObject, WKNavigationDelegate {
             window.hebi = new CfiMap(document.documentElement, { occurrence, resource, texts });
             window.endpoint = (point, bias) => ({ occurrence, resource, bias, unit: 'Utf16CodeUnit',
                                                  node_path: point.path, offset: point.offset });
-            document.body.style.fontSize = size + 'px';
+            document.documentElement.style.setProperty('--hebi-font-size', (size / 16) + 'rem');
+            document.body.style.fontSize = 'var(--hebi-font-size)';
             document.body.getBoundingClientRect();
             await document.fonts.ready;
             if (!texts.some(t => t.text.trim())) {

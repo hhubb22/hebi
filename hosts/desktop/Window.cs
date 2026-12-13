@@ -212,6 +212,7 @@ static partial class Probe {
                 if (Id == 0 || e.Request.Method != "GET" || !e.Request.Uri.StartsWith(Prefix, StringComparison.Ordinal)) return;
                 string key = e.Request.Uri.Substring(Prefix.Length), mime;
                 if (key == "chapter" && e.ResourceContext == Context.Document) mime = "application/xhtml+xml";
+                else if (key == "reader-base.css" && e.ResourceContext == Context.Stylesheet) mime = "text/css";
                 else if (!Page.assets.TryGetValue(key, out mime) || e.ResourceContext != (mime == "text/css" ? Context.Stylesheet :
                     mime.StartsWith("image/", StringComparison.Ordinal) ? Context.Image : Context.Font)) return;
                 try {
@@ -258,12 +259,13 @@ static partial class Probe {
                 const chapter = " + Json.Serialize(Page.chapter) + @";
                 window.hebi = new CfiMap(document.documentElement, chapter);
                 const style = document.createElementNS(document.documentElement.namespaceURI, 'style');
-                style.textContent = 'body { margin: 32px; color: #24332f; font: " + size / 5 + @"px/1.6 Georgia, serif; }' +
+                style.textContent = ':root { --hebi-font-size: " + (size / 80.0).ToString(System.Globalization.CultureInfo.InvariantCulture) + @"rem; --hebi-line-height: 1.6; }' +
+                    'body { padding: 2rem; color: #24332f; font-family: Georgia, serif; font-size: var(--hebi-font-size, 1rem); line-height: var(--hebi-line-height, 1.6); }' +
                     '::highlight(hebi) { background: #ffdf72; color: #202020; }';
                 document.head.append(style);
                 if (document.contentType !== 'application/xhtml+xml') return false;
                 if (chapter.texts.some(t => t.text.trim())) {
-                    document.body.style.fontSize = '" + size / 5 + @"px';
+                    document.body.style.fontSize = 'var(--hebi-font-size)';
                     return document.body.getBoundingClientRect().height > 0;
                 }
                 return Array.from(document.images).some(img => {

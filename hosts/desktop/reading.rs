@@ -306,16 +306,29 @@ impl Book<'_> {
         }
         match command {
             Command::Resource { key } => {
+                if key == "reader-base.css" {
+                    return Some(Reply {
+                        bytes: hebi::READER_BASE_CSS.as_bytes().into(),
+                        tile: None,
+                    });
+                }
                 let chapter = self.chapter()?;
-                let bytes = if key == "chapter" {
-                    chapter.xhtml.as_bytes()
+                let bytes: Box<[u8]> = if key == "chapter" {
+                    if chapter.viewport.is_none()
+                        && let Some((head, body)) = chapter.xhtml.split_once("</head>")
+                    {
+                        format!(
+                            r#"{head}<meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="reader-base.css"/></head>{body}"#
+                        )
+                        .into_bytes()
+                        .into_boxed_slice()
+                    } else {
+                        chapter.xhtml.as_bytes().into()
+                    }
                 } else {
-                    &chapter.assets.get(&key)?.bytes
+                    chapter.assets.get(&key)?.bytes.as_slice().into()
                 };
-                Some(Reply {
-                    bytes: bytes.into(),
-                    tile: None,
-                })
+                Some(Reply { bytes, tile: None })
             }
             Command::Tile { y } if y.is_multiple_of(ROWS) => {
                 let Mount::Pdf(tiles) = self.mount.as_ref()? else {

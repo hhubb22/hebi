@@ -380,6 +380,12 @@ impl Book<'_> {
         // Give WebKit one origin. Do not rewrite text nodes or expose package paths.
         let css =
             |text: &str| text.replace("url('hebi-resource:", &format!("url('{base}hebi-resource:"));
+        if key == "reader-base.css" {
+            return Ok(WebAsset {
+                mime: "text/css".into(),
+                bytes: hebi::READER_BASE_CSS.as_bytes().to_vec(),
+            });
+        }
         if key == "chapter.xhtml" {
             let (head, body) = chapter.xhtml.split_once("</head>").ok_or(Invalid)?;
             let mut head = css(head).replace(
@@ -390,6 +396,9 @@ impl Book<'_> {
                 head.push_str(
                     r#"<meta name="viewport" content="width=device-width, initial-scale=1"/>"#,
                 );
+                head.push_str(&format!(
+                    r#"<link rel="stylesheet" href="{base}reader-base.css"/>"#
+                ));
             }
             let body = body.replace(
                 "src=\"hebi-resource:",
