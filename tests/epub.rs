@@ -333,6 +333,342 @@ fn zip64_uses_full_width_member_and_directory_offsets() {
     assert_eq!(book.read(XML, &cancel).unwrap(), b"<container/>");
 }
 
+struct CountingSource {
+    inner: MemorySource,
+    reads: RefCell<Vec<Range<u64>>>,
+}
+
+impl CountingSource {
+    fn new(data: Vec<u8>) -> Self {
+        Self {
+            inner: MemorySource::new(data),
+            reads: RefCell::default(),
+        }
+    }
+
+    fn take_reads(&self) -> Vec<Range<u64>> {
+        std::mem::take(&mut *self.reads.borrow_mut())
+    }
+}
+
+impl ByteSource for CountingSource {
+    fn size(&self) -> u64 {
+        self.inner.size()
+    }
+
+    fn read(&self, range: Range<u64>, cancel: &Cancellation) -> Result<Vec<u8>, ReadError> {
+        self.reads.borrow_mut().push(range.clone());
+        self.inner.read(range, cancel)
+    }
+}
+
+fn ten_chapter_epub(wide: bool) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+    let mut items = String::new();
+    let mut spine = String::new();
+    let mut chapters = Vec::new();
+    for i in 0..10 {
+        items.push_str(&format!(
+            r#"<item id="c{i}" href="ch{i}.xhtml" media-type="application/xhtml+xml"/>"#
+        ));
+        spine.push_str(&format!(r#"<itemref idref="c{i}"/>"#));
+        let path = format!("EPUB/ch{i}.xhtml");
+        let body = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><p>Chapter {i} content</p></body></html>"#
+        );
+        chapters.push((path, body.into_bytes()));
+    }
+    let package = format!(
+        r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+        <metadata/>
+        <manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>{items}</manifest>
+        <spine>{spine}</spine></package>"#
+    );
+    let mut members: Vec<(&str, &[u8])> = vec![
+        ("mimetype", b"application/epub+zip"),
+        (
+            XML,
+            br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>
+            <rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/>
+            </rootfiles></container>"#,
+        ),
+        ("EPUB/package.opf", package.as_bytes()),
+        (
+            "EPUB/nav.xhtml",
+            br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:e="http://www.idpf.org/2007/ops">
+            <body><nav e:type="toc"><ol><li><a href="ch0.xhtml">Ch 0</a></li></ol></nav></body></html>"#,
+        ),
+    ];
+    for (path, bytes) in &chapters {
+        members.push((path.as_str(), bytes.as_slice()));
+    }
+    (archive(&members, wide), chapters)
+}
+
+#[test]
+fn coalesced_reads_and_eof_tail_reuse() {
+    let cancel = Cancellation::default();
+    for wide in [false, true] {
+        let (data, chapters) = ten_chapter_epub(wide);
+        let source = CountingSource::new(data);
+
+        // Container::open reads EOF tail once (reusing it for ZIP64 EOCD and
+        // central directory) and reads mimetype in one exact read.
+        let book = Container::open(&source, Limits::default(), &cancel).unwrap();
+        let open_reads = source.take_reads();
+        assert_eq!(open_reads.len(), 2, "wide={wide}: {open_reads:?}");
+        assert_eq!(open_reads[1], 0..58);
+
+        // Publication::open reads container.xml and package.opf (1 read each).
+        let publication = Publication::open(&book, &cancel).unwrap();
+        let pub_reads = source.take_reads();
+        assert_eq!(pub_reads.len(), 2, "wide={wide}: {pub_reads:?}");
+
+        // Publication::toc reads nav.xhtml in 1 read (5 reads total for startup).
+        let toc = publication.toc(&cancel).unwrap();
+        assert_eq!(toc.len(), 1);
+        let toc_reads = source.take_reads();
+        assert_eq!(toc_reads.len(), 1, "wide={wide}: {toc_reads:?}");
+
+        // Reading 10 chapters takes 10 reads (1 read per chapter).
+        for (path, expected) in &chapters {
+            assert_eq!(book.read(path, &cancel).unwrap(), *expected);
+        }
+        let chapter_reads = source.take_reads();
+        assert_eq!(chapter_reads.len(), 10, "wide={wide}: {chapter_reads:?}");
+    }
+
+    // Partial overlap between EOF tail and central directory reads only the missing prefix.
+    let mut partial = fixture(&[(CHAPTER, b"hello world")], false);
+    let comment_len = u16::MAX - 40;
+    let end = partial.len();
+    put16(&mut partial, end - 2, comment_len);
+    partial.resize(end + comment_len as usize, 0);
+    let source = CountingSource::new(partial);
+    let book = Container::open(&source, Limits::default(), &cancel).unwrap();
+    let reads = source.take_reads();
+    let tail_start = source.size() - (22 + u16::MAX as u64);
+    assert_eq!(reads.len(), 3, "partial overlap reads: {reads:?}");
+    assert_eq!(reads[0], tail_start..source.size());
+    assert_eq!(reads[1].end, tail_start);
+    assert_eq!(reads[2], 0..58);
+    assert_eq!(book.read(CHAPTER, &cancel).unwrap(), b"hello world");
+    assert_eq!(source.take_reads().len(), 1);
+}
+
+#[test]
+fn oversized_extra_field_falls_back_to_two_reads_and_validates() {
+    let payload = b"chapter body with oversized extra field".as_slice();
+    let mut deflater = DeflateEncoder::new(Vec::new(), Compression::default());
+    deflater.write_all(payload).unwrap();
+    let packed = deflater.finish().unwrap();
+    let crc = crc32fast::hash(payload);
+
+    // Build a ZIP64 archive with a data descriptor and a 300-byte local extra field (> 256 slack).
+    let mut body = Vec::new();
+    let mut directory = Vec::new();
+    let members: [(&str, &[u8], bool); 3] = [
+        ("mimetype", b"application/epub+zip", false),
+        (XML, b"<container/>", false),
+        (CHAPTER, payload, true),
+    ];
+    let mut chapter_extra_offset = 0usize;
+    let mut chapter_desc_offset = 0usize;
+    for (index, &(path, bytes, big_extra)) in members.iter().enumerate() {
+        let offset = body.len() as u64;
+        let compressed = index > 0;
+        let zip64 = compressed;
+        let member_packed = if !compressed {
+            bytes.to_vec()
+        } else if big_extra {
+            packed.clone()
+        } else {
+            let mut d = DeflateEncoder::new(Vec::new(), Compression::default());
+            d.write_all(bytes).unwrap();
+            d.finish().unwrap()
+        };
+        let member_crc = if big_extra {
+            crc
+        } else {
+            crc32fast::hash(bytes)
+        };
+
+        let mut local_extra = Vec::new();
+        if zip64 {
+            let mut field = [0u8; 20];
+            put16(&mut field, 0, 1);
+            put16(&mut field, 2, 16);
+            put64(&mut field, 4, bytes.len() as u64);
+            put64(&mut field, 12, member_packed.len() as u64);
+            local_extra.extend_from_slice(&field);
+            if big_extra {
+                // Add a 280-byte custom extra record so total extra_len == 300.
+                let mut pad = [0u8; 4];
+                put16(&mut pad, 0, 0x9999);
+                put16(&mut pad, 2, 276);
+                local_extra.extend_from_slice(&pad);
+                local_extra.resize(300, 0x5a);
+            }
+        }
+
+        let mut local = [0u8; 30];
+        local[..4].copy_from_slice(b"PK\x03\x04");
+        put16(&mut local, 4, if zip64 { 45 } else { 20 });
+        if compressed {
+            put16(&mut local, 8, 8);
+        }
+        put32(&mut local, 14, member_crc);
+        put32(
+            &mut local,
+            18,
+            if zip64 {
+                u32::MAX
+            } else {
+                member_packed.len() as u32
+            },
+        );
+        put32(
+            &mut local,
+            22,
+            if zip64 { u32::MAX } else { bytes.len() as u32 },
+        );
+        put16(&mut local, 26, path.len() as u16);
+        if zip64 {
+            put16(&mut local, 6, 8);
+            put16(&mut local, 28, local_extra.len() as u16);
+        }
+
+        let mut central = [0u8; 46];
+        central[..4].copy_from_slice(b"PK\x01\x02");
+        central[6..32].copy_from_slice(&local[4..]);
+        put32(
+            &mut central,
+            42,
+            if zip64 { u32::MAX } else { offset as u32 },
+        );
+        if zip64 {
+            put16(&mut central, 30, 28);
+        }
+
+        body.extend_from_slice(&local);
+        body.extend_from_slice(path.as_bytes());
+        if big_extra {
+            chapter_extra_offset = body.len();
+        }
+        body.extend_from_slice(&local_extra);
+        body.extend_from_slice(&member_packed);
+        if zip64 {
+            if big_extra {
+                chapter_desc_offset = body.len();
+            }
+            body.extend_from_slice(b"PK\x07\x08");
+            body.extend_from_slice(&member_crc.to_le_bytes());
+            body.extend_from_slice(&(member_packed.len() as u64).to_le_bytes());
+            body.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        }
+
+        directory.extend_from_slice(&central);
+        directory.extend_from_slice(path.as_bytes());
+        if zip64 {
+            let mut field = [0u8; 28];
+            put16(&mut field, 0, 1);
+            put16(&mut field, 2, 24);
+            put64(&mut field, 4, bytes.len() as u64);
+            put64(&mut field, 12, member_packed.len() as u64);
+            put64(&mut field, 20, offset);
+            directory.extend_from_slice(&field);
+        }
+    }
+
+    let dir_start = body.len();
+    let dir_len = directory.len();
+    body.extend_from_slice(&directory);
+    let mut footer = [0u8; 76];
+    footer[..4].copy_from_slice(b"PK\x06\x06");
+    put64(&mut footer, 4, 44);
+    put16(&mut footer, 14, 45);
+    put64(&mut footer, 24, members.len() as u64);
+    put64(&mut footer, 32, members.len() as u64);
+    put64(&mut footer, 40, dir_len as u64);
+    put64(&mut footer, 48, dir_start as u64);
+    footer[56..60].copy_from_slice(b"PK\x06\x07");
+    put64(&mut footer, 64, body.len() as u64);
+    put32(&mut footer, 72, 1);
+    body.extend_from_slice(&footer);
+    let mut end = [0u8; 22];
+    end[..4].copy_from_slice(b"PK\x05\x06");
+    end[8..20].fill(255);
+    body.extend_from_slice(&end);
+
+    let cancel = Cancellation::default();
+    let source = CountingSource::new(body.clone());
+    let book = Container::open(&source, Limits::default(), &cancel).unwrap();
+    let _ = source.take_reads();
+    assert_eq!(book.read(CHAPTER, &cancel).unwrap(), payload);
+    let reads = source.take_reads();
+    assert_eq!(
+        reads.len(),
+        2,
+        "expected 2 reads for extra_len=300: {reads:?}"
+    );
+    assert_eq!(reads[1].start, reads[0].end);
+
+    // Corrupting the ZIP64 extra field inside the oversized extra area must fail.
+    let mut bad_zip64 = body.clone();
+    bad_zip64[chapter_extra_offset + 4] ^= 1;
+    assert_eq!(
+        extract(bad_zip64, CHAPTER, Limits::default()),
+        Err(Error::InvalidZip)
+    );
+
+    // Corrupting the data descriptor after the oversized extra area must fail.
+    let mut bad_desc = body;
+    bad_desc[chapter_desc_offset + 4] ^= 1;
+    assert_eq!(
+        extract(bad_desc, CHAPTER, Limits::default()),
+        Err(Error::InvalidZip)
+    );
+}
+
+#[test]
+fn repeat_member_read_uses_cached_payload_range_without_slack() {
+    let payload = b"repeatedly read chapter content".as_slice();
+    let mut deflater = DeflateEncoder::new(Vec::new(), Compression::default());
+    deflater.write_all(payload).unwrap();
+    let packed_len = deflater.finish().unwrap().len() as u64;
+    let cancel = Cancellation::default();
+
+    for wide in [false, true] {
+        // Place a trailing member after CHAPTER so initial read includes speculative slack.
+        let data = fixture(
+            &[(CHAPTER, payload), ("EPUB/tail.xhtml", &[0u8; 512])],
+            wide,
+        );
+        let source = CountingSource::new(data);
+        let book = Container::open(&source, Limits::default(), &cancel).unwrap();
+        let _ = source.take_reads();
+
+        assert_eq!(book.read(CHAPTER, &cancel).unwrap(), payload);
+        let first_reads = source.take_reads();
+        assert_eq!(first_reads.len(), 1);
+        assert!(first_reads[0].end - first_reads[0].start > packed_len);
+
+        // Repeat read uses cached Range<u64> with exact compressed payload length and zero slack.
+        assert_eq!(book.read(CHAPTER, &cancel).unwrap(), payload);
+        let repeat_reads = source.take_reads();
+        assert_eq!(repeat_reads.len(), 1);
+        assert_eq!(repeat_reads[0].end - repeat_reads[0].start, packed_len);
+
+        // Cancellation is still enforced before issuing the cached read.
+        let cancelled = Cancellation::default();
+        cancelled.cancel();
+        assert_eq!(
+            book.read(CHAPTER, &cancelled),
+            Err(Error::Source(ReadError::Cancelled))
+        );
+        assert!(source.take_reads().is_empty());
+    }
+}
+
 fn public_session() -> Session {
     let mut session = Session::default();
     let probe = session.step(Event::Open { source: 1 }).effect.unwrap();

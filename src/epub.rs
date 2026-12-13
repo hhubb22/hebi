@@ -4,6 +4,8 @@
 use crate::source::{ByteSource, Cancellation, ReadError, checked_range};
 use flate2::{Decompress, FlushDecompress, Status};
 use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::OnceLock;
 
 pub mod cfi;
 pub mod chapter;
@@ -67,6 +69,7 @@ struct Member {
     compressed: u64,
     size: u64,
     wide: bool,
+    verified_payload: OnceLock<Range<u64>>,
 }
 
 pub struct Container<'a> {
@@ -116,8 +119,13 @@ impl<'a> Container<'a> {
         {
             return Err(Error::LimitExceeded);
         }
-        let range = directory::payload(self.source, path, entry, cancel)?;
-        let packed = self.source.read(range, cancel)?;
+        let packed = if let Some(range) = entry.verified_payload.get() {
+            self.source.read(range.clone(), cancel)?
+        } else {
+            let (range, packed) = directory::read_member(self.source, path, entry, cancel)?;
+            let _ = entry.verified_payload.set(range);
+            packed
+        };
         let data = if entry.method == 0 {
             packed
         } else {
