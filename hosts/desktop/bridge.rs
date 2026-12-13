@@ -1,16 +1,35 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! UI-thread ABI for the Windows host probe. Pointers remain valid until
-//! release on the same thread. View lifetime and buffer lifetime are separate.
-use hebi::raster::{Affine, Format, Layout, Surface};
-use hebi::source::{ByteSource, Cancellation, MemorySource};
-use std::{cell::RefCell, collections::BTreeMap, panic::catch_unwind};
+//! Synchronous UI-thread ABI. Each executor owns its source and all the
+//! format roots borrowing it. No Rust references cross a thread or ABI.
+mod reading;
 
-const VERSION: u32 = 1;
+use hebi::raster::Layout;
+use reading::Command;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    panic::catch_unwind,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread::{self, JoinHandle},
+};
+
+const VERSION: u32 = 2;
+const LIMIT: usize = 32 << 20;
+
+fn fresh() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .expect("desktop IDs exhausted")
+}
 
 #[repr(C)]
 #[derive(Default)]
 pub struct Buffer {
+    owner: u64,
     lease: u64,
     data: *const u8,
     length: usize,
@@ -19,67 +38,80 @@ pub struct Buffer {
     stride: u32,
 }
 
+struct Reply {
+    bytes: Box<[u8]>,
+    tile: Option<Layout>,
+}
+
+struct Executor {
+    requests: Sender<(u64, Command)>,
+    replies: Receiver<Option<Reply>>,
+    thread: JoinHandle<bool>,
+}
+
 #[derive(Default)]
 struct Registry {
-    next: u64,
-    views: BTreeMap<u64, MemorySource>,
-    leases: BTreeMap<u64, Box<[u8]>>,
+    views: HashMap<u64, Executor>,
+    leases: HashMap<u64, (u64, Box<[u8]>)>,
+    bytes: usize,
 }
 
 impl Registry {
-    fn id(&mut self) -> Option<u64> {
-        self.next = self.next.checked_add(1)?;
-        Some(self.next)
-    }
-
-    fn get(&mut self, view: u64, resource: u32) -> Option<Buffer> {
-        let source = self.views.get(&view)?;
-        let (data, width, height, stride) = match resource {
-            1 => (
-                source
-                    .read(0..source.size(), &Cancellation::default())
-                    .ok()?
-                    .into_boxed_slice(),
-                0,
-                0,
-                0,
-            ),
-            2 => {
-                let layout = Layout {
-                    width: 2,
-                    height: 2,
-                    stride: 8,
-                    format: Format::Rgba8,
-                };
-                let mut surface =
-                    Surface::new(layout, vec![0; layout.byte_len().ok()?].into()).ok()?;
-                surface
-                    .fill(
-                        &[[0., 0.], [2., 0.], [2., 2.], [0., 2.]],
-                        Affine::IDENTITY,
-                        [0..1, 0..2],
-                        [20, 90, 160, 255],
-                    )
+    fn call(&mut self, view: u64, frame: u64, command: Command) -> Option<Buffer> {
+        // Reserve room for a complete reply before any mutating command.
+        if self.bytes > LIMIT || self.leases.len() >= 256 {
+            return None;
+        }
+        let (owner, reply) = match command {
+            Command::Open { path, store } => {
+                if view != 0 || frame != 0 {
+                    return None;
+                }
+                let owner = fresh();
+                let (requests, rx) = mpsc::channel();
+                let (tx, replies) = mpsc::channel();
+                let thread = thread::Builder::new()
+                    .stack_size(8 << 20)
+                    .spawn(move || reading::run(path, store, rx, tx).unwrap_or(false))
                     .ok()?;
-                (
-                    surface.into_bytes(),
-                    layout.width,
-                    layout.height,
-                    layout.stride as u32,
-                )
+                let reply = replies.recv().ok()??;
+                self.views.insert(
+                    owner,
+                    Executor {
+                        requests,
+                        replies,
+                        thread,
+                    },
+                );
+                (owner, reply)
             }
-            _ => return None,
+            _ => {
+                let executor = self.views.get(&view)?;
+                executor.requests.send((frame, command)).ok()?;
+                (view, executor.replies.recv().ok()??)
+            }
         };
-        let lease = self.id()?;
-        let buffer = Buffer {
-            lease,
-            data: data.as_ptr(),
-            length: data.len(),
-            width,
-            height,
-            stride,
+        let length = reply.bytes.len();
+        if length == 0 || length > LIMIT {
+            return None;
+        }
+        let mut buffer = Buffer {
+            owner,
+            lease: fresh(),
+            data: reply.bytes.as_ptr(),
+            length,
+            ..Default::default()
         };
-        self.leases.insert(lease, data);
+        if let Some(tile) = reply.tile {
+            if tile.byte_len().ok()? != length {
+                return None;
+            }
+            buffer.width = tile.width;
+            buffer.height = tile.height;
+            buffer.stride = tile.stride.try_into().ok()?;
+        }
+        self.bytes += length;
+        self.leases.insert(buffer.lease, (owner, reply.bytes));
         Some(buffer)
     }
 }
@@ -88,77 +120,55 @@ thread_local! {
     static HOST: RefCell<Registry> = RefCell::default();
 }
 
-fn guarded<T: Default>(f: impl FnOnce(&mut Registry) -> T + std::panic::UnwindSafe) -> T {
-    catch_unwind(|| HOST.with(|host| f(&mut host.borrow_mut()))).unwrap_or_default()
+fn guarded<T: Default>(f: impl FnOnce(&mut Registry) -> Option<T> + std::panic::UnwindSafe) -> T {
+    catch_unwind(|| HOST.with(|host| f(&mut host.borrow_mut())))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
+/// # Safety
+/// `data` must point to `length` readable bytes for the duration of the call.
+/// Read the returned span only until its owner releases it on this thread.
 #[unsafe(no_mangle)]
-pub extern "C" fn hebi_open(version: u32) -> u64 {
-    if version != VERSION {
-        return 0;
-    }
+pub unsafe extern "C" fn hebi_call(
+    version: u32,
+    view: u64,
+    frame: u64,
+    data: *const u8,
+    length: usize,
+) -> Buffer {
     guarded(|host| {
-        let Some(id) = host.id() else { return 0 };
-        let Ok(exe) = std::env::current_exe() else {
-            return 0;
-        };
-        let Ok(source) = MemorySource::from_file(
-            exe.with_file_name("chapter.html"),
-            4096,
-            &Cancellation::default(),
-        ) else {
-            return 0;
-        };
-        host.views.insert(id, source);
-        id
+        if version != VERSION || data.is_null() || !(1..=1 << 20).contains(&length) {
+            return None;
+        }
+        // SAFETY: the caller pins the bounded command for this synchronous call.
+        let bytes = unsafe { std::slice::from_raw_parts(data, length) };
+        host.call(view, frame, serde_json::from_slice(bytes).ok()?)
     })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hebi_read(view: u64, resource: u32) -> Buffer {
-    guarded(|host| host.get(view, resource).unwrap_or_default())
-}
-
-/// UTF-16 offsets into the first text node of the fixed chapter paragraph.
-#[repr(C)]
-#[derive(Default)]
-pub struct Anchor {
-    start: u32,
-    end: u32,
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hebi_anchor(view: u64) -> Anchor {
-    guarded(|host| {
-        let source = host.views.get(&view)?;
-        let bytes = source
-            .read(0..source.size(), &Cancellation::default())
-            .ok()?;
-        let text = std::str::from_utf8(&bytes)
-            .ok()?
-            .split_once("<p id='p'>")?
-            .1;
-        let prefix = text.split_once("anchor")?.0;
-        let start = u32::try_from(prefix.encode_utf16().count()).ok()?;
-        Some(Anchor {
-            start,
-            end: start + 6,
-        })
-    })
-    .unwrap_or_default()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hebi_close(view: u64) -> bool {
-    guarded(|host| host.views.remove(&view).is_some())
+    guarded(|host| {
+        let executor = host.views.remove(&view)?;
+        drop(executor.requests);
+        executor.thread.join().ok()
+    })
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn hebi_release(lease: u64) -> bool {
-    guarded(|host| host.leases.remove(&lease).is_some())
+pub extern "C" fn hebi_release(view: u64, lease: u64) -> bool {
+    guarded(|host| {
+        if host.leases.get(&lease)?.0 != view {
+            return None;
+        }
+        host.bytes -= host.leases.remove(&lease)?.1.len();
+        Some(true)
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hebi_outstanding() -> usize {
-    guarded(|host| host.leases.len() + host.views.len())
+    guarded(|host| Some(host.views.len() + host.leases.len()))
 }
