@@ -311,14 +311,15 @@ impl Book<'_> {
         let prepared = (|| match self.content.read(&job).map_err(failed)? {
             Input::Epub(input) => {
                 self.chapter = Some((token, input));
-                let cfi = self.index(token)?;
-                let byte = cfi
-                    .text()
-                    .find(|c: char| !c.is_whitespace())
-                    .ok_or(Invalid)?;
-                let start = cfi.point(byte, Bias::After).ok_or(Invalid)?;
-                let position = cfi.anchor(&start, None).ok_or(Invalid)?;
-                let chapter = self.chapter(token)?;
+                let now = self.clock.now();
+                let Some(Root::Epub(book)) = self.reader.root(&self.content, now) else {
+                    return Err(Stale);
+                };
+                let (_, input) = self.chapter.as_ref().ok_or(Stale)?;
+                let chapter = self.reader.chapter(self.view, input, now).ok_or(Stale)?;
+                let position = book
+                    .reading_start(chapter, job.cancellation())
+                    .map_err(failed)?;
                 let mount = ChapterMount {
                     url: format!("hebi-reader://book/{token}/chapter.xhtml"),
                     resource: chapter.path.clone(),

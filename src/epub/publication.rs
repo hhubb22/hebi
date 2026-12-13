@@ -1,12 +1,25 @@
-//! EPUB 3 default rendition. Logical spine order is independent of physical
+//! EPUB 2 and 3 default rendition. Logical spine order is independent of physical
 //! page progression. The table of contents stays unloaded until requested.
 
 use super::{Cancellation, Container, Error, Result};
+use crate::compat::{Cause, Location, Mode, Options, Outcome, Stage};
 use Error::InvalidPublication as Invalid;
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::BTreeMap;
 
+mod epub2;
+mod navigation;
 mod obfuscation;
+
+pub use navigation::{Navigation, TocSource};
+
+pub use epub2::{GuideKind, GuideLink};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Version {
+    Epub2,
+    Epub3,
+}
 
 const OCF: &str = "urn:oasis:names:tc:opendocument:xmlns:container";
 const OPF: &str = "http://www.idpf.org/2007/opf";
@@ -76,6 +89,7 @@ pub struct TocLink {
 }
 
 pub(super) struct Package {
+    version: Version,
     manifest: BTreeMap<String, Resource>,
     spine: Vec<Occurrence>,
     progression: Progression,
@@ -92,7 +106,12 @@ pub struct Publication<'book, 'source> {
 
 impl<'book, 'source> Publication<'book, 'source> {
     pub fn open(book: &'book Container<'source>, cancel: &Cancellation) -> Result<Self> {
-        let rootfile = rootfile(&read_xml(book, "META-INF/container.xml", cancel)?)?;
+        Self::load(book, cancel)
+            .inspect_err(|e| book.options.reject(Stage::LoadRoot, Location::Package, e))
+    }
+
+    fn load(book: &'book Container<'source>, cancel: &Cancellation) -> Result<Self> {
+        let (rootfile, primary) = rootfile(&read_xml(book, "META-INF/container.xml", cancel)?)?;
         let encryption = "META-INF/encryption.xml";
         let declarations = book
             .members
@@ -103,11 +122,16 @@ impl<'book, 'source> Publication<'book, 'source> {
             &rootfile,
             &read_xml(book, &rootfile, cancel)?,
             declarations.as_deref(),
+            book.options,
         )?;
         cancel.check()?;
+        // Only EPUB 2 selects the first matching OPF after other media types.
+        if !primary && package.version == Version::Epub3 {
+            return Err(Error::Unsupported);
+        }
         // A missing content member is local to its occurrence. The author may
         // provide a fallback, and the TOC must remain usable either way.
-        if !book.members.contains_key(&package.nav) {
+        if book.options.mode == Mode::Strict && !book.members.contains_key(&package.nav) {
             return Err(Error::MissingMember);
         }
         Ok(Self {
@@ -115,6 +139,18 @@ impl<'book, 'source> Publication<'book, 'source> {
             rootfile,
             package,
         })
+    }
+
+    pub fn version(&self) -> Version {
+        self.package.version
+    }
+
+    pub(super) fn read_content(&self, path: &str, cancel: &Cancellation) -> Result<Vec<u8>> {
+        let mut bytes = read_xml(self.book, path, cancel)?;
+        if self.version() == Version::Epub2 {
+            epub2::strip_doctype(&mut bytes, epub2::XHTML);
+        }
+        Ok(bytes)
     }
 
     pub fn rootfile(&self) -> &str {
@@ -139,11 +175,16 @@ impl<'book, 'source> Publication<'book, 'source> {
         self.spine().iter().filter(|entry| entry.linear)
     }
     pub fn toc(&self, cancel: &Cancellation) -> Result<Vec<TocLink>> {
-        let links = self
-            .package
-            .toc(&read_xml(self.book, self.nav_path(), cancel)?)?;
-        cancel.check()?;
-        Ok(links)
+        Ok(self.navigation(cancel)?.links)
+    }
+
+    /// Read the TOC and report when the reading order substituted for it.
+    pub fn navigation(&self, cancel: &Cancellation) -> Result<Navigation> {
+        self.read_toc(cancel).inspect_err(|e| {
+            self.book
+                .options
+                .reject(Stage::Navigation, Location::Navigation, e)
+        })
     }
 }
 
@@ -152,11 +193,11 @@ pub(super) fn read_xml(book: &Container<'_>, path: &str, cancel: &Cancellation) 
     if book.members.get(path).ok_or(Error::MissingMember)?.size > XML_LIMIT {
         return Err(Error::LimitExceeded);
     }
-    book.read(path, cancel)
+    super::text::xml(book.read(path, cancel)?, XML_LIMIT as usize, cancel)
 }
 
 pub(super) fn xml(bytes: &[u8]) -> Result<Document<'_>> {
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::Unsupported)?;
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::BadEncoding)?;
     let doc = Document::parse_with_options(
         text,
         ParsingOptions {
@@ -169,11 +210,17 @@ pub(super) fn xml(bytes: &[u8]) -> Result<Document<'_>> {
         roxmltree::Error::NodesLimitReached => Error::LimitExceeded,
         _ => Invalid,
     })?;
-    if doc
-        .descendants()
-        .any(|node| node.ancestors().nth(128).is_some())
-    {
-        return Err(Error::LimitExceeded);
+    for node in doc.descendants() {
+        if node.ancestors().nth(128).is_some() {
+            return Err(Error::LimitExceeded);
+        }
+        // Only the leading XML declaration may name an encoding.
+        if node
+            .pi()
+            .is_some_and(|pi| pi.target.eq_ignore_ascii_case("xml"))
+        {
+            return Err(Invalid);
+        }
     }
     Ok(doc)
 }
@@ -185,8 +232,16 @@ fn attr<'a>(node: Node<'a, '_>, name: &str) -> Result<&'a str> {
 }
 
 pub(super) fn child<'a, 'i>(parent: Node<'a, 'i>, ns: &str, tag: &str) -> Result<Node<'a, 'i>> {
+    optional_child(parent, ns, tag)?.ok_or(Invalid)
+}
+
+fn optional_child<'a, 'i>(
+    parent: Node<'a, 'i>,
+    ns: &str,
+    tag: &str,
+) -> Result<Option<Node<'a, 'i>>> {
     let mut children = parent.children().filter(|n| n.has_tag_name((ns, tag)));
-    let first = children.next().ok_or(Invalid)?;
+    let first = children.next();
     if children.next().is_some() {
         return Err(Invalid);
     }
@@ -201,34 +256,53 @@ fn properties(node: Node<'_, '_>) -> Vec<String> {
         .collect()
 }
 
-fn rootfile(bytes: &[u8]) -> Result<String> {
+fn rootfile(bytes: &[u8]) -> Result<(String, bool)> {
     let doc = xml(bytes)?;
     let root = doc.root_element();
     if !root.has_tag_name((OCF, "container")) {
         return Err(Invalid);
     }
-    let first = child(root, OCF, "rootfiles")?
+    let mut files = child(root, OCF, "rootfiles")?
         .children()
-        .find(|n| n.has_tag_name((OCF, "rootfile")))
-        .ok_or(Invalid)?;
-    if attr(first, "media-type")? != "application/oebps-package+xml" {
-        return Err(Error::Unsupported);
-    }
+        .filter(|n| n.has_tag_name((OCF, "rootfile")))
+        .peekable();
+    files.peek().ok_or(Invalid)?;
+    let (index, first) = files
+        .enumerate()
+        .find(|(_, n)| n.attribute("media-type") == Some("application/oebps-package+xml"))
+        .ok_or(Error::Unsupported)?;
     // full-path is a literal OCF member name, not an href.
     let path = attr(first, "full-path")?;
     if !super::is_valid_relative_path(path) {
         return Err(Error::InvalidPath);
     }
-    Ok(path.to_owned())
+    Ok((path.to_owned(), index == 0))
 }
 
 impl Package {
-    fn parse(base: &str, bytes: &[u8], encryption: Option<&[u8]>) -> Result<Self> {
+    fn parse(
+        base: &str,
+        bytes: &[u8],
+        encryption: Option<&[u8]>,
+        options: Options<'_>,
+    ) -> Result<Self> {
         let doc = xml(bytes)?;
         let root = doc.root_element();
-        if !root.has_tag_name((OPF, "package")) || attr(root, "version")? != "3.0" {
+        if !root.has_tag_name((OPF, "package")) {
             return Err(Invalid);
         }
+        let raw_version = attr(root, "version")?;
+        let version = match raw_version {
+            "2.0" => Version::Epub2,
+            "3.0" => Version::Epub3,
+            value if value.trim_matches([' ', '\t', '\r', '\n']) == "3.0" => {
+                if options.mode == Mode::Strict {
+                    return Err(Error::VersionPadding);
+                }
+                Version::Epub3
+            }
+            _ => return Err(Error::UnsupportedVersion),
+        };
         let mut default_layout = Layout::Reflowable;
         let mut default_spread = Spread::Auto;
         for meta in root
@@ -260,7 +334,8 @@ impl Package {
                 .ok_or(Error::LimitExceeded)?;
             let media_type = attr(item, "media-type")?.to_owned();
             let properties = properties(item);
-            if properties.iter().any(|p| p == "nav")
+            if version == Version::Epub3
+                && properties.iter().any(|p| p == "nav")
                 && (media_type != "application/xhtml+xml" || nav.replace(path.clone()).is_some())
             {
                 return Err(Invalid);
@@ -336,11 +411,32 @@ impl Package {
         let fonts = encryption
             .map(|data| obfuscation::Fonts::parse(root, &manifest, data))
             .transpose()?;
+        let nav = match version {
+            Version::Epub2 => manifest
+                .get(attr(order, "toc")?)
+                .filter(|item| item.media_type == "application/x-dtbncx+xml")
+                .ok_or(Invalid)?
+                .path
+                .clone(),
+            Version::Epub3 => nav.ok_or(Invalid)?,
+        };
+        if version == Version::Epub3
+            && raw_version != "3.0"
+            && let Some(log) = options.diagnostics
+        {
+            log.record(
+                Stage::LoadRoot,
+                Location::Package,
+                Cause::VersionPadding,
+                Outcome::Recovered,
+            );
+        }
         Ok(Self {
+            version,
             manifest,
             spine,
             progression,
-            nav: nav.ok_or(Invalid)?,
+            nav,
             fonts,
         })
     }
@@ -357,8 +453,7 @@ impl Package {
         first
     }
 
-    fn toc(&self, bytes: &[u8]) -> Result<Vec<TocLink>> {
-        let doc = xml(bytes)?;
+    fn toc(&self, doc: &Document<'_>, links: &mut navigation::Links<'_>) -> Result<()> {
         let root = doc.root_element();
         if !root.has_tag_name((HTML, "html")) {
             return Err(Invalid);
@@ -368,23 +463,19 @@ impl Package {
                 && n.attribute((OPS, "type"))
                     .is_some_and(|t| t.split_ascii_whitespace().any(|p| p == "toc"))
         });
-        let list = child(nav.next().ok_or(Invalid)?, HTML, "ol")?;
+        let Some(toc) = nav.next() else {
+            return Ok(());
+        };
         if nav.next().is_some() {
             return Err(Invalid);
         }
-        let first = self.first_occurrences();
-        let mut links = Vec::new();
-        let mut remaining = XML_LIMIT as usize;
+        let Some(list) = optional_child(toc, HTML, "ol")? else {
+            return Ok(());
+        };
         for a in list.descendants().filter(|n| n.has_tag_name((HTML, "a"))) {
             if a.ancestors().skip(1).any(|n| n.has_tag_name((HTML, "a"))) {
                 return Err(Invalid);
             }
-            let href = attr(a, "href")?;
-            remaining = remaining
-                .checked_sub(self.nav.len())
-                .ok_or(Error::LimitExceeded)?;
-            let (path, fragment) = target(&self.nav, href)?;
-            let occurrence = *first.get(path.as_str()).ok_or(Invalid)?;
             let depth = a
                 .ancestors()
                 .take_while(|n| *n != list)
@@ -397,17 +488,9 @@ impl Package {
                 .collect::<String>()
                 .trim()
                 .to_owned();
-            links.push(TocLink {
-                label,
-                depth,
-                occurrence,
-                fragment,
-            });
+            links.push(label, depth, a.attribute("href"))?;
         }
-        if links.is_empty() {
-            return Err(Invalid);
-        }
-        Ok(links)
+        Ok(())
     }
 }
 
@@ -516,7 +599,13 @@ mod tests {
 
     #[test]
     fn rtl_does_not_reverse_logical_order_or_merge_occurrences() {
-        let pkg = Package::parse("EPUB/opf/book.opf", PACKAGE.as_bytes(), None).unwrap();
+        let pkg = Package::parse(
+            "EPUB/opf/book.opf",
+            PACKAGE.as_bytes(),
+            None,
+            Options::default(),
+        )
+        .unwrap();
         assert_eq!(pkg.progression, Progression::Rtl);
         assert_eq!(pkg.manifest["x"].path, "EPUB/text/a b.xhtml");
         let linear: Vec<_> = pkg
@@ -526,12 +615,17 @@ mod tests {
             .map(|o| o.id)
             .collect();
         assert_eq!(linear, [OccurrenceId(1), OccurrenceId(2)]);
-        let toc=pkg.toc(br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:e="http://www.idpf.org/2007/ops">
+        let doc = xml(
+            br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:e="http://www.idpf.org/2007/ops">
          <body><nav e:type="toc"><ol><li><span>Part</span><ol><li>
          <a href="../text/a%20b.xhtml#sec%201">A <b>chapter</b></a>
-         </li></ol></li></ol></nav></body></html>"#).unwrap();
+         </li></ol></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        let mut links = navigation::Links::new(&pkg, Mode::Strict);
+        pkg.toc(&doc, &mut links).unwrap();
         assert_eq!(
-            toc,
+            links.items,
             [TocLink {
                 label: "A chapter".into(),
                 depth: 1,
@@ -551,7 +645,7 @@ mod tests {
             </rootfiles></container>"#,
         )
         .unwrap();
-        assert_eq!(file, "first%20.opf");
+        assert_eq!(file, ("first%20.opf".into(), true));
         for invalid in [
             "a\\b.opf",
             "/a.opf",
@@ -587,7 +681,7 @@ mod tests {
         ] {
             let text = PACKAGE.replace(from, to);
             assert!(matches!(
-                Package::parse("EPUB/opf/p.opf", text.as_bytes(), None),
+                Package::parse("EPUB/opf/p.opf", text.as_bytes(), None, Options::default()),
                 Err(Error::InvalidPublication)
             ));
         }

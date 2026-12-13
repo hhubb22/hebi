@@ -1,6 +1,12 @@
 use crate::{receive, reply};
 use hebi::{
-    epub::{cfi::Index, publication::Progression},
+    compat::{self, Cause, Diagnostics, Location, Mode, Options, Stage},
+    epub::{
+        self,
+        cfi::Index,
+        chapter::{Error as ChapterError, Missing},
+        publication::{Progression, TocSource},
+    },
     locator::{Anchor, Bias, Context, EpubPoint, Identity, Locator, Resolution},
     pdf::{
         Bootstrap, Page,
@@ -33,6 +39,8 @@ pub use standard::protected;
 pub enum Command {
     Open {
         name: String,
+        #[serde(default)]
+        mode: Mode,
     },
     OpenProtected,
     Unlock {
@@ -45,6 +53,7 @@ pub enum Command {
         frame: u32,
         index: usize,
         layout: LayoutOptions,
+        focus: Option<Focus>,
     },
     Confirm {
         frame: u32,
@@ -64,6 +73,13 @@ pub enum Command {
     },
     Acknowledge,
     Close,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Focus {
+    Fragment(String),
+    Point(EpubPoint),
 }
 
 #[derive(Deserialize)]
@@ -150,7 +166,10 @@ impl Geometry for Hits {
                     end: Some(end),
                     ..
                 },
-            ) if here.occurrence == start.occurrence && here.resource == start.resource => {
+            ) if here.unit == hebi::locator::Unit::Utf16CodeUnit
+                && here.occurrence == start.occurrence
+                && here.resource == start.resource =>
+            {
                 Some(json!({"start":start,"end":end}))
             }
             (Anchor::Pdf { .. }, Anchor::Pdf { .. }) => {
@@ -161,7 +180,40 @@ impl Geometry for Hits {
     }
 }
 
+enum FrameError {
+    Local(Cause),
+    Fatal(String),
+}
+
+impl From<String> for FrameError {
+    fn from(message: String) -> Self {
+        Self::Fatal(message)
+    }
+}
+
+impl From<&str> for FrameError {
+    fn from(message: &str) -> Self {
+        Self::Fatal(message.into())
+    }
+}
+
+impl From<hebi::session::reading::Error> for FrameError {
+    fn from(e: hebi::session::reading::Error) -> Self {
+        use hebi::session::reading::Error::Chapter;
+        match &e {
+            Chapter(ChapterError::Unavailable(reason)) if *reason != Missing::FallbackDepth => {
+                Self::Local(reason.into())
+            }
+            Chapter(ChapterError::Epub(epub::Error::InvalidPublication)) => {
+                Self::Local(Cause::InvalidStructure)
+            }
+            _ => Self::Fatal(error(e)),
+        }
+    }
+}
+
 struct Book<'a> {
+    mode: Mode,
     reader: Reader<u32, Hits>,
     content: Content<'a>,
     view: ViewId,
@@ -185,6 +237,8 @@ impl Book<'_> {
         frame: u32,
         index: usize,
         layout: LayoutOptions,
+        focus: Option<Focus>,
+        diagnostics: &Diagnostics,
     ) -> Result<(Value, Vec<u8>)> {
         let view = self.view;
         if !self.reader.navigate(view, Navigate::GoTo(index)) {
@@ -204,20 +258,80 @@ impl Book<'_> {
             .dispatch(view, cost, 0)
             .map_err(error)?
             .ok_or("stale view")?;
-        let result = (|| match self.content.read(&job).map_err(error)? {
+        self.chapter = None;
+        let result = (|| match self.content.read(&job)? {
             Input::Epub(input) => {
                 self.chapter = Some(input);
-                let cfi = self.index()?;
-                let byte = cfi
-                    .text()
-                    .find(|ch: char| !ch.is_whitespace())
-                    .ok_or("empty chapter")?;
-                let start = cfi.point(byte, Bias::After).ok_or("no text")?;
-                let position = cfi.anchor(&start, None).ok_or("invalid CFI")?;
+                let Some(Root::Epub(publication)) = self.reader.root(&self.content, 0) else {
+                    return Err("not EPUB".into());
+                };
                 let chapter = self
                     .reader
                     .chapter(view, self.chapter.as_ref().unwrap(), 0)
                     .ok_or("stale chapter")?;
+                let fallback = publication
+                    .resource(chapter.occurrence)
+                    .is_none_or(|r| r.path != chapter.path);
+                let image_only = chapter.texts.iter().all(|t| t.text.trim().is_empty());
+                if image_only
+                    && !chapter
+                        .assets
+                        .values()
+                        .any(|a| a.media_type.starts_with("image/"))
+                {
+                    diagnostics.record(
+                        Stage::Chapter,
+                        Location::ReadingOrder(index),
+                        Cause::NoTextAnchor,
+                        compat::Outcome::Rejected,
+                    );
+                    return Err(FrameError::Local(Cause::NoTextAnchor));
+                }
+                let unknown_fragment = || {
+                    diagnostics.record(
+                        Stage::Navigation,
+                        Location::Navigation,
+                        Cause::InvalidStructure,
+                        compat::Outcome::Rejected,
+                    );
+                    FrameError::Local(Cause::InvalidStructure)
+                };
+                let (position, focus) = if image_only || fallback {
+                    let anchor = publication
+                        .chapter_anchor(chapter, job.cancellation())
+                        .map_err(error)?;
+                    match focus {
+                        Some(Focus::Fragment(id))
+                            if !id.is_empty()
+                                && (fallback || !chapter.fragments.contains_key(&id)) =>
+                        {
+                            return Err(unknown_fragment());
+                        }
+                        Some(Focus::Point(point)) if !matches!(&anchor, Anchor::Epub { start, .. } if start == &point) =>
+                        {
+                            return Err("stale chapter focus".into());
+                        }
+                        _ => (),
+                    }
+                    (anchor, None)
+                } else {
+                    let cfi =
+                        Index::new(publication, chapter, job.cancellation()).map_err(error)?;
+                    let byte = cfi
+                        .text()
+                        .find(|ch: char| !ch.is_whitespace())
+                        .ok_or("no text")?;
+                    let first = cfi.point(byte, Bias::After).ok_or("no text")?;
+                    let start = match focus {
+                        Some(Focus::Fragment(id)) if !id.is_empty() => {
+                            cfi.fragment_point(&id).ok_or_else(unknown_fragment)?
+                        }
+                        Some(Focus::Point(point)) => point,
+                        _ => first.clone(),
+                    };
+                    let anchor = cfi.anchor(&start, None).ok_or("invalid CFI")?;
+                    (anchor, (start != first).then_some(start))
+                };
                 let texts: Vec<_> = chapter
                     .texts
                     .iter()
@@ -234,7 +348,8 @@ impl Book<'_> {
                     );
                 }
                 let body = json!({"occurrence":chapter.occurrence.0,"resource":chapter.path,
-                        "xhtml":chapter.xhtml,"texts":texts,"assets":assets,
+                        "xhtml":chapter.xhtml,"texts":texts,"assets":assets,"focus":focus,
+                        "imageOnly":image_only,"fallback":fallback,
                         "viewport":chapter.viewport,"slot":chapter.slot.map(|s|format!("{s:?}")),
                         "spread":format!("{:?}",chapter.spread),
                         "fixed":chapter.layout == hebi::epub::publication::Layout::PrePaginated});
@@ -247,7 +362,9 @@ impl Book<'_> {
                     },
                 ))
             }
-            Input::Pdf { pdf, page } => render_pdf(pdf, page, layout, job.cancellation()),
+            Input::Pdf { pdf, page } => {
+                render_pdf(pdf, page, layout, job.cancellation()).map_err(FrameError::Fatal)
+            }
         })();
         match result {
             Ok((body, pixels, hits)) => self
@@ -257,7 +374,14 @@ impl Book<'_> {
                 .ok_or_else(|| "stale frame".into()),
             Err(e) => {
                 self.reader.complete(&job, None, 0);
-                Err(e)
+                self.chapter = None;
+                match e {
+                    FrameError::Local(cause) if self.mode == Mode::Compatible => {
+                        Ok((json!({"unavailable":cause}), vec![]))
+                    }
+                    FrameError::Local(cause) => Err(cause.code().into()),
+                    FrameError::Fatal(message) => Err(message),
+                }
             }
         }
     }
@@ -338,7 +462,9 @@ fn render_pdf(
     let xref = pdf.latest_revision().ok_or("missing revision")?;
     let body = json!({"width":width,"height":height,"dpr":fitted.dpr,"rows":rows,"glyphs":glyphs,"page":page.reference.0,
         "matrix":viewport.transform().0,"scale":fitted.scale,"details":pdf::details(pdf,&page,&prepared,cancel)?,
-        "header":pdf.header().0,"startxref":xref.0,"physicalXref":pdf.physical(xref).map_err(error)?.0});
+        "header":pdf.header().0,"startxref":xref.0,"physicalXref":pdf.physical(xref).map_err(error)?.0,
+        "declaredStartxref":pdf.declared_startxref(),"revisionSources":pdf.revision_sources(),
+        "recovery":pdf.recovery(),"writebackDenied":pdf.check_writeback(None, cancel).err()});
     let position = Anchor::pdf_page(page.reference);
     Ok((
         body,
@@ -350,7 +476,26 @@ fn render_pdf(
     ))
 }
 
-pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
+pub async fn run(name: String, bytes: Vec<u8>, mode: Mode) -> Result<()> {
+    let diagnostics = Diagnostics::default();
+    if let Err(error) = read_book(name, bytes, mode, &diagnostics).await {
+        // Parser errors can contain publication-controlled strings.
+        let entries = diagnostics.entries();
+        let message = entries
+            .last()
+            .filter(|entry| entry.outcome == compat::Outcome::Rejected)
+            .map_or(error.as_str(), |entry| entry.code);
+        reply(json!({"error":message,"diagnostics":diagnostics}), &[]);
+    }
+    Ok(())
+}
+
+async fn read_book(
+    name: String,
+    bytes: Vec<u8>,
+    mode: Mode,
+    diagnostics: &Diagnostics,
+) -> Result<()> {
     let source = MemorySource::new(bytes);
     let mut budget = BudgetedSession::new(256 << 20, 96 << 20);
     let cost = |_| Reservation {
@@ -363,7 +508,11 @@ pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
         .map_err(error)?
         .effect
         .unwrap();
-    let doc = Document::probe(&budget, &source).map_err(error)?;
+    let options = Options {
+        mode,
+        diagnostics: Some(diagnostics),
+    };
+    let doc = Document::probe_with_options(&budget, &source, options).map_err(error)?;
     let _ = budget
         .step(Event::Complete(probe.id, Outcome::Public), cost)
         .map_err(error)?;
@@ -381,20 +530,31 @@ pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
     let root = reader.root(&content, 0).ok_or("stale document")?;
     let meta = match root {
         Root::Epub(book) => {
-            let links = book.toc(&Cancellation::default()).map_err(error)?;
-            let labels: std::collections::HashMap<_, _> = links
-                .iter()
-                .map(|link| (link.occurrence.0, &link.label))
-                .collect();
-            let toc: Vec<_> = book
+            let navigation = book.navigation(&Cancellation::default()).map_err(error)?;
+            let source = match navigation.source {
+                TocSource::Ncx => "ncx",
+                TocSource::Nav => "nav",
+                TocSource::Spine => "spine",
+            };
+            let indices: std::collections::HashMap<_, _> = book
                 .reading_order()
-                .map(|item| labels.get(&item.id.0))
+                .enumerate()
+                .map(|(index, item)| (item.id.0, index))
                 .collect();
-            json!({"format":"epub","rtl":book.progression()==Progression::Rtl,"pages":toc.len(),"toc":toc})
+            let toc: Vec<_> = navigation.links.iter().filter_map(|link| {
+                let index = indices.get(&link.occurrence.0)?;
+                Some(json!({"index":index, "label":link.label, "depth":link.depth, "fragment":link.fragment}))
+            }).collect();
+            json!({"format":"epub","rtl":book.progression()==Progression::Rtl,"pages":indices.len(),"toc":toc,"tocSource":source})
         }
         Root::Pdf(pages) => json!({"format":"pdf","pages":pages.page_count()}),
     };
-    let (Command::Start, image) = receive(json!({"scope":scope,"meta":meta}), vec![]).await else {
+    let (Command::Start, image) = receive(
+        json!({"scope":scope,"meta":meta,"diagnostics":diagnostics}),
+        vec![],
+    )
+    .await
+    else {
         return Err("no storage".into());
     };
     let mut initial = journal(&scope, &image)?;
@@ -409,13 +569,18 @@ pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
     let mut receipt: Option<Receipt> = None;
     let view = reader.attach(0).ok_or("empty document")?;
     let mut book = Book {
+        mode,
         reader,
         content,
         view,
         chapter: None,
     };
+    let focus = match saved.as_ref().map(|p| &p.anchor) {
+        Some(Anchor::Epub { start, .. }) => Some(json!({"point":start})),
+        _ => None,
+    };
     let mut response = (
-        json!({"index":index,"restored":saved.is_some()}),
+        json!({"index":index,"restored":saved.is_some(),"focus":focus}),
         initial.image().map_err(error)?,
     );
     drop(initial);
@@ -427,7 +592,12 @@ pub async fn run(name: String, bytes: Vec<u8>) -> Result<()> {
                 frame,
                 index,
                 layout,
-            } => book.render(frame, index, layout)?,
+                focus,
+            } => {
+                let (mut body, pixels) = book.render(frame, index, layout, focus, diagnostics)?;
+                body["diagnostics"] = json!(diagnostics);
+                (body, pixels)
+            }
             Command::Confirm { frame } => {
                 let reader = &mut book.reader;
                 let Some(pending) = reader

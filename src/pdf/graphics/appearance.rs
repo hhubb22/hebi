@@ -1,6 +1,7 @@
 //! Read-only page composition: page program, then normal annotation appearances.
 
 use super::*;
+use crate::compat::{Location, Stage};
 use crate::pdf::text::Annotation;
 
 /// Decoded images and normal highlight appearances for repeated tile replay.
@@ -16,6 +17,19 @@ impl Bootstrap<'_> {
     /// Pass the display list or the glyph-expanded list for this same page
     /// and document. Unexpanded text slots remain unpainted.
     pub fn prepare_page(
+        &self,
+        page: &Page,
+        list: DisplayList,
+        cancel: &Cancellation,
+    ) -> Result<PreparedPage> {
+        self.compose(page, list, cancel).inspect_err(|error| {
+            let (number, generation) = page.reference;
+            self.options
+                .reject(Stage::Page, Location::PdfObject(number, generation), error);
+        })
+    }
+
+    fn compose(
         &self,
         page: &Page,
         list: DisplayList,
