@@ -652,3 +652,55 @@ fn malformed_objstm_is_rejected_and_never_cached() {
         assert_eq!(source.reads(), first_reads);
     }
 }
+
+#[test]
+fn cached_indirect_lengths_charge_the_same_budget_as_cold_reads() {
+    let cancel = Cancellation::default();
+    let (mut raw, first) = build_objstm_payload(&[(2, b"480")]);
+    raw.extend_from_slice(&[b' '; 60]);
+    let once = compress_to_vec_zlib(&raw, 6);
+    let twice = compress_to_vec_zlib(&once, 6);
+    for (encoded, filters, decoded) in [
+        (&raw, "", raw.len()),
+        (
+            &twice,
+            "/Filter[/FlateDecode/FlateDecode]",
+            once.len() + raw.len(),
+        ),
+    ] {
+        let source = CountingSource::new(build_xref_stream_pdf(
+            &[
+                (
+                    1,
+                    format!("<</Length 2 0 R>>\nstream\n{}\nendstream", "a".repeat(480))
+                        .into_bytes(),
+                ),
+                (3, make_objstm_dict(1, first, encoded, false, filters)),
+            ],
+            &[(2, 3, 0)],
+            None,
+            0,
+        ));
+        // Both payloads share one read budget, even when the length is cached.
+        let input = encoded.len() + 480;
+        let output = decoded + 480;
+        for (section_bytes, decoded_bytes, expected) in [
+            (input, output, Ok(480)),
+            (input - 1, output, Err(Error::Limit)),
+            (input, output - 1, Err(Error::Limit)),
+        ] {
+            let limits = Limits {
+                section_bytes,
+                decoded_bytes,
+                ..Limits::default()
+            };
+            let pdf = Bootstrap::open(&source, &cancel, limits).unwrap();
+            let read = || pdf.stream((1, 0), &cancel).map(|stream| stream.data.len());
+            assert_eq!(read(), expected);
+            source.reset();
+            assert_eq!(read(), expected);
+            // Only the direct object's header and, if allowed, its payload are read.
+            assert_eq!(source.reads(), if section_bytes < input { 1 } else { 2 });
+        }
+    }
+}

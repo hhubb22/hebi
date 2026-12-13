@@ -7,7 +7,10 @@ const OBJSTM_PROBE_BYTES: u64 = 4096;
 struct CachedObjStm {
     body: Vec<u8>,
     entries: Vec<(u32, usize, usize)>,
+    // Retained storage and per-use charges differ for filtered streams.
     bytes: usize,
+    encoded_cost: usize,
+    decoded_cost: usize,
 }
 
 struct LruNode {
@@ -92,19 +95,13 @@ impl ObjStmCache {
         true
     }
 
-    fn get_object(
-        &mut self,
-        stream_id: u32,
-        object_id: u32,
-        index: usize,
-    ) -> Option<Result<Vec<u8>>> {
+    fn get(&mut self, stream_id: u32) -> Option<&CachedObjStm> {
         let &slot = self.map.get(&stream_id)?;
         if self.head != Some(slot) {
             self.detach(slot);
             self.attach_head(slot);
         }
-        let entry = &self.nodes[slot].as_ref().expect("occupied LRU slot").value;
-        Some(extract_objstm_entry(entry, object_id, index))
+        Some(&self.nodes[slot].as_ref().expect("occupied LRU slot").value)
     }
 
     fn insert(&mut self, stream_id: u32, value: CachedObjStm) {
@@ -488,21 +485,28 @@ impl Bootstrap<'_> {
         else {
             return Err(Error::Invalid);
         };
-        let cached = self
+        if let Some(entry) = self
             .objstm_cache
             .borrow_mut()
             .as_mut()
-            .and_then(|cache| cache.get_object(id, n, index as usize));
-        if let Some(hit) = cached {
-            return hit;
+            .and_then(|cache| cache.get(id))
+        {
+            // A cache hit saves I/O, but repeated references still consume the
+            // caller's budget, including intermediate filter outputs.
+            budget.charge_input(entry.encoded_cost as u64)?;
+            budget.decoded = budget
+                .decoded
+                .checked_sub(entry.decoded_cost)
+                .ok_or(Error::Limit)?;
+            return extract_objstm_entry(entry, n, index as usize);
         }
         let entry = self.load_objstm(id, offset, key, budget, cancel)?;
-        let result = extract_objstm_entry(&entry, n, index as usize);
+        let result = extract_objstm_entry(&entry, n, index as usize)?;
         self.objstm_cache
             .borrow_mut()
             .get_or_insert_with(|| Box::new(ObjStmCache::new(self.limits.decoded_bytes)))
             .insert(id, entry);
-        result
+        Ok(result)
     }
 
     fn load_objstm(
@@ -553,6 +557,7 @@ impl Bootstrap<'_> {
         let (dict, _) = parse_objstm_header(&probe, id)?.ok_or(Error::Invalid)?;
         let raw = payload(&probe[header_len..], len)?;
         let clear = key.map(|k| k.decrypt(raw)).transpose()?;
+        let before_decode = budget.decoded;
         let decoded = filters::decode(
             &dict,
             clear.as_deref().map_or(raw, Vec::as_slice),
@@ -608,6 +613,8 @@ impl Bootstrap<'_> {
             body,
             entries,
             bytes,
+            encoded_cost: len,
+            decoded_cost: before_decode - budget.decoded,
         })
     }
 }
@@ -624,6 +631,8 @@ mod tests {
             body,
             entries,
             bytes,
+            encoded_cost: payload.len(),
+            decoded_cost: payload.len(),
         }
     }
 
@@ -637,20 +646,20 @@ mod tests {
         assert_eq!(cache.used, entry_size * 2);
 
         // Touch stream 1 so stream 2 becomes the least recently used entry.
-        assert_eq!(cache.get_object(1, 10, 0), Some(Ok(vec![b'a'; 10])));
+        assert_eq!(cache.get(1).unwrap().body, [b'a'; 10]);
 
         // Inserting stream 3 must evict stream 2, keeping streams 1 and 3.
         cache.insert(3, make_entry(30, &[b'c'; 10]));
         assert!(cache.used <= cache.budget);
-        assert_eq!(cache.get_object(2, 20, 0), None);
-        assert_eq!(cache.get_object(1, 10, 0), Some(Ok(vec![b'a'; 10])));
-        assert_eq!(cache.get_object(3, 30, 0), Some(Ok(vec![b'c'; 10])));
+        assert!(cache.get(2).is_none());
+        assert_eq!(cache.get(1).unwrap().body, [b'a'; 10]);
+        assert_eq!(cache.get(3).unwrap().body, [b'c'; 10]);
 
         // An entry larger than the total budget is skipped without evicting existing entries.
         cache.insert(4, make_entry(40, &[b'd'; 100]));
-        assert_eq!(cache.get_object(4, 40, 0), None);
-        assert_eq!(cache.get_object(1, 10, 0), Some(Ok(vec![b'a'; 10])));
-        assert_eq!(cache.get_object(3, 30, 0), Some(Ok(vec![b'c'; 10])));
+        assert!(cache.get(4).is_none());
+        assert_eq!(cache.get(1).unwrap().body, [b'a'; 10]);
+        assert_eq!(cache.get(3).unwrap().body, [b'c'; 10]);
         assert!(cache.used <= cache.budget);
     }
 }
