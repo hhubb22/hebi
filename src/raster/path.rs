@@ -44,8 +44,10 @@ pub(super) fn edges(
     paint: Paint<'_>,
     transform: Affine,
     cancel: &Cancellation,
-) -> Result<Vec<Edge>, Error> {
+    out_edges: &mut Vec<Edge>,
+) -> Result<(), Error> {
     use PathCommand::*;
+    out_edges.clear();
     check(cancel)?;
     if commands.len() > MAX_COMMANDS {
         return Err(Error::LimitExceeded);
@@ -66,7 +68,7 @@ pub(super) fn edges(
         hairline: matches!(paint, Paint::Hairline { .. }),
         cancel,
         pieces: 0,
-        edges: Vec::new(),
+        edges: out_edges,
     };
     for cmd in commands {
         check(cancel)?;
@@ -121,7 +123,7 @@ pub(super) fn edges(
     if stroke.is_none() && at != start {
         out.line(at, start, &mut stroke)?;
     }
-    Ok(out.edges)
+    Ok(())
 }
 
 fn lerp(a: Point, b: Point, t: f64) -> Point {
@@ -137,7 +139,7 @@ struct Outline<'a> {
     hairline: bool,
     cancel: &'a Cancellation,
     pieces: usize,
-    edges: Vec<Edge>,
+    edges: &'a mut Vec<Edge>,
 }
 
 impl Outline<'_> {
