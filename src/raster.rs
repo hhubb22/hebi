@@ -98,6 +98,47 @@ pub(crate) struct Clip<'a> {
     pub mask: Option<&'a [u8]>,
 }
 
+/// Returns half-open device pixel bounds if `commands` forms a single
+/// axis-aligned rectangle after `transform.map`, matching `Surface::scan_with`.
+pub(crate) fn rect_clip_bounds(
+    commands: &[PathCommand],
+    transform: Affine,
+) -> Result<Option<[Range<u32>; 2]>, Error> {
+    use PathCommand::*;
+    let (points, closing) = match commands {
+        [MoveTo(p0), LineTo(p1), LineTo(p2), LineTo(p3)]
+        | [MoveTo(p0), LineTo(p1), LineTo(p2), LineTo(p3), Close] => ([*p0, *p1, *p2, *p3], None),
+        [MoveTo(p0), LineTo(p1), LineTo(p2), LineTo(p3), LineTo(p4)]
+        | [
+            MoveTo(p0),
+            LineTo(p1),
+            LineTo(p2),
+            LineTo(p3),
+            LineTo(p4),
+            Close,
+        ] => ([*p0, *p1, *p2, *p3], Some(*p4)),
+        _ => return Ok(None),
+    };
+    let a = transform.map(points[0])?;
+    let b = transform.map(points[1])?;
+    let c = transform.map(points[2])?;
+    let d = transform.map(points[3])?;
+    if let Some(p4) = closing
+        && transform.map(p4)? != a
+    {
+        return Ok(None);
+    }
+    let axis_aligned = (a[1] == b[1] && b[0] == c[0] && c[1] == d[1] && d[0] == a[0])
+        || (a[0] == b[0] && b[1] == c[1] && c[0] == d[0] && d[1] == a[1]);
+    if !axis_aligned {
+        return Ok(None);
+    }
+    let to_px = |v: i64| (v + 127).div_euclid(256).clamp(0, i64::from(u32::MAX)) as u32;
+    let xs = to_px(a[0].min(c[0]))..to_px(a[0].max(c[0]));
+    let ys = to_px(a[1].min(c[1]))..to_px(a[1].max(c[1]));
+    Ok(Some([xs, ys]))
+}
+
 /// Maps (x,y) to (a*x + c*y + e, b*x + d*y + f).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Affine(pub [f64; 6]);

@@ -449,3 +449,41 @@ fn decoded_images_share_a_budget_and_preparation_and_replay_are_cancellable() {
         Err(raster::Error::Cancelled)
     );
 }
+
+#[test]
+fn many_highlight_appearances_on_large_surface_do_not_exhaust_mask_budget() {
+    let count = 20usize;
+    let mut objects = vec![
+        CATALOG.to_owned(),
+        "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 1404 1872]/Resources<<>>>>".to_owned(),
+        String::new(), // placeholder for page
+        stream("", "0 0 1 1 re W n"),
+        stream("/Subtype/Form/BBox[0 0 10 20]", "0 g -5 -5 30 30 re f"),
+    ];
+    let mut annots = String::new();
+    for i in 0..count {
+        let id = objects.len() + 1;
+        annots.push_str(&format!("{id} 0 R "));
+        let x = i * 20;
+        objects.push(format!(
+            "<</Subtype/Highlight/Rect[{x} 10 {} 30]/AP<</N 5 0 R>>>>",
+            x + 10
+        ));
+    }
+    objects[2] = format!("<</Type/Page/Parent 2 0 R/Contents 4 0 R/Annots[{annots}]>>");
+    let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+    let source = document(&refs);
+    let (page, prepared) = prepare(&source, Limits::default()).unwrap();
+    assert_eq!(prepared.highlights().len(), count);
+    let view = Viewport::new(&page, 1., 1.).unwrap();
+    let surface = tile(&prepared, &view, [0; 2], [1404, 1872], Format::Gray8);
+    let row = 1850 * surface.layout().stride;
+    for i in 0..count {
+        assert_eq!(surface.bytes()[row + i * 20 + 5], 0, "inside highlight {i}");
+        assert_eq!(
+            surface.bytes()[row + i * 20 + 15],
+            255,
+            "outside highlight {i}"
+        );
+    }
+}
