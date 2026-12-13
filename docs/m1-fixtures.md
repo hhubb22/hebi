@@ -1,6 +1,6 @@
 # M1 阅读样例和宿主验收
 
-在仓库根目录用 Python 3.10+ 标准库运行。**输入校验不代表阅读通过**。三个宿主分别交付实测结果；没有宿主时，报告为 `mode: inputs`、`actual: null`、`status: not-run`。
+在仓库根目录用 Python 3.10+ 标准库运行。**输入校验不代表阅读通过**。三个宿主分别交付[实测结果](m1-acceptance.md)；没有宿主时，报告为 `mode: inputs`、`actual: null`、`status: not-run`。
 
 ```sh
 python -B scripts/test_verify_m1.py          # 离线 CI，含正反例，不需要 knowledge
@@ -39,16 +39,80 @@ EPUB 的 `occurrence` 是从 0 起的 spine 序号；`start/end` 从 `<html>` �
 
 ## 接入宿主
 
-按 [Web 宿主说明](web-host.md#浏览器复验)构建 WASM 并准备浏览器。[Web 驱动](../examples/web/reading.mjs)可复验两份自带对照和全部九份主样例。下方最后两条演示如何校验其他宿主另行归档的 UTF-8 JSON 结果数组，仓库不附带这些结果。[iOS 模拟器](ios-host.md)和 [Windows 双窗口](desktop-host.md)的 RTL 与 offset 结果仅覆盖各自的专项检查。`--driver` 必须放最后，可跟命令参数。
+按 [Web 宿主说明](web-host.md#浏览器复验)构建 WASM 并准备浏览器。[Web 驱动](../examples/web/reading.mjs)可复验两份自带对照和全部九份主样例。[iOS 模拟器](ios-host.md)和 [Windows 双窗口](desktop-host.md)也有独立的完整矩阵入口。各端均需保留自己的输出。`--driver` 必须放最后，可跟命令参数。
 
 ```sh
 python -B scripts/verify_m1.py --host web --driver node examples/web/reading.mjs
 python -B scripts/verify_m1.py --external --host web --driver node examples/web/reading.mjs
-python -B scripts/verify_m1.py --external --host ios --results ios.json
-python -B scripts/verify_m1.py --external --host desktop --results desktop.json
 ```
 
-每例调用一次进程。标准输入为一个 JSON 对象：`host`、`case`、临时文件 `path`、`sha256`、有序 `actions`、`phases` 和剔除引文与 PDF 几何答案的 `targets`。按目标定位，在画面上操作并反查源位置，不能回显请求或用预期填实测。标准输出只写一个结果对象；日志走标准错误。`--results` 接受这些对象组成的数组，不能省略必测项。
+<a id="native"></a>
+
+### 在三个宿主上复验同一批书
+
+从同一个 Git 提交开始。记录 `git rev-parse HEAD`、工具链和宿主版本，各平台的二进制构建摘要分别核对。样例目录需要是新路径。默认从上方离线目录读取，另可用 `--fetch` 下载指定的 W3C 与 PDF Association 成员。两种输入方式产生相同的测试包。
+
+```sh
+python -B scripts/native_m1.py target/m1-inputs
+python -B scripts/verify_m1.py --external --prepared target/m1-inputs
+```
+
+[打包脚本](../scripts/native_m1.py)把 XML、XHTML 和 OPF 的 CRLF 转成 LF，先写 mimetype，所有成员不压缩。这样不同系统和压缩器得到的文件摘要一致。该路径和 M0 的 Deflate 打包各自保留。目录中包含 9 份主样例、三页竞态对照、迟到字体和去掉答案的 `requests.json`。保留上游许可，勿提交样书、截图或含用户记录的 sidecar。校验时始终传入同一份 `--prepared` 目录，避免重新打包改变输入摘要。
+
+1. **Web** 按[浏览器复验](web-host.md#浏览器复验)准备 WASM 和 Chromium，运行下方命令。竞态回放还要构建 [sidecar](sidecar.md#web-翻页与保存竞态回放)。
+
+   ```sh
+   python -B scripts/verify_m1.py --external --prepared target/m1-inputs --host web --driver node examples/web/reading.mjs > target/m1-web.json
+   node examples/web/races.mjs
+   ```
+
+2. **Windows** 在有交互桌面的 PowerShell 运行下方命令。[驱动](../hosts/desktop/Matrix.cs)先跑九例和真实文件竞态，再用 Python 核验。脚本在 `evidence=` 行打印本次结果目录。另可按[双窗口说明](desktop-host.md#运行自动检查)单独检查资源所有权。
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\hosts\desktop\run.ps1 -Matrix .\target\m1-inputs | Tee-Object -Variable log
+   if ($LASTEXITCODE) { throw 'Windows matrix failed' }
+   $folder = ($log | Where-Object { $_ -like 'evidence=*' }) -replace '^evidence=', ''
+   python -B scripts/verify_m1.py --external --prepared target/m1-inputs --host desktop --results "$folder/results.json" | Set-Content -Encoding UTF8 target/m1-desktop.json
+   if ($LASTEXITCODE) { throw 'Windows report failed' }
+   ```
+
+3. **iOS** 按[模拟器说明](ios-host.md#simulator)设置 `SIMULATOR_ID` 并构建。从仓库根目录执行下方命令。使用已有目录时同时传入两份专项样例。联网 CI 则使用 `HEBI_FETCH_FIXTURES=1`。检查结果目录的 `ios.json`、`matrix/race.json`、`matrix/heap.json`、`ChapterTests.xcresult` 和 `xcodebuild.log`。完整模式应通过 14 项，无跳过。
+
+   ```sh
+   export HEBI_MATRIX_INPUTS="$PWD/target/m1-inputs"
+   HEBI_RTL_EPUB="$HEBI_MATRIX_INPUTS/pkg-spine-progression_rtl.epub" \
+   HEBI_OFFSET_PDF="$HEBI_MATRIX_INPUTS/PDF 2.0 with offset start.pdf" bash hosts/ios/simulator.sh test
+   ```
+
+[原生结果检查](../scripts/native_results.py)独立读取截图文件和 SHA-256，检查首帧、像素和布局。笔画像素无法区分角度、截图被替换、少一阶段或同宿主混用构建均不通过。所有分端命令应返回 0。只统计 `scope=main` 且 `mode=reading` 的 9 个 `pass`。逐例比较三端的 `sha256`，每端都应取得 4/4、5/5 和 20/20、20/20。竞态另查回放退出码，不能从阅读样例推断。
+
+将各端由 `verify_m1.py` 输出的完整报告分别保存为下方文件。使用[合并校验](../scripts/m1_matrix.py)逐项重算，不要传入原生的 `results.json` 数组。
+
+```sh
+python -B scripts/m1_matrix.py --prepared target/m1-inputs --web target/m1-web.json --desktop target/m1-desktop.json --ios target/m1-ios.json
+```
+
+省略一端会显示 `not-run` 并返回非零退出码。脚本检查阅读、定位、样例一致性、正数首帧耗时和完整快照的字节数。源码提交、竞态、性能预算和物理设备仍需与运行记录分别核对。PowerShell 5.1 重定向默认会产生 UTF-16 文件，上例用 `Set-Content` 明确指定 UTF-8。
+
+<a id="memory"></a>
+
+### 三次跳转补测
+
+准备上述输入。从仓库根目录运行，Web 使用同一份 release WASM。在 PowerShell 中可用 `$env:HEBI_MATRIX_INPUTS = (Resolve-Path .\target\m1-inputs).Path` 设置目录。
+
+```sh
+export HEBI_MATRIX_INPUTS="$PWD/target/m1-inputs"
+cargo test --locked --release --example desktop_probe -- --ignored --test-threads=1 --nocapture
+node examples/web/memory.mjs target/m1-inputs
+```
+
+[原生计量](../hosts/desktop/peak.rs)使用测试进程的全局分配器，统计请求的活跃堆字节。记录从打开、取回首屏和软件确认到再跳三次的峰值，包含输入快照与测试开销，不含 UI 进程。RTL 为 1→2→3→4，PDF 为 1→2→3→1。[浏览器计量](../examples/web/memory.mjs)在测试 Worker 暴露只读容量计数，PDF 第三次跳转退到第 2 页。记录 4 次显示后的 WASM 线性内存容量，关闭页面后丢弃上下文。
+
+iOS 的 `testNativeHeap` 在 WKWebView 和 UIKit 实际完成相同的原生跳转序列。模拟器绑定使用同一 Rust 分配器计量，在打开前重置，每份文件单列起点与峰值，包含 UniFFI 分配，不含 Swift、WebKit 或 GPU。
+
+### 结果协议
+
+使用 `--driver` 时每例调用一次进程。标准输入为一个 JSON 对象：`host`、`case`、临时文件 `path`、`sha256`、有序 `actions`、`phases` 和剔除引文与 PDF 几何答案的 `targets`。按目标定位，在画面上操作并反查源位置，不能回显请求或用预期填实测。标准输出只写一个结果对象；日志走标准错误。`--results` 接受这些对象组成的数组，不能省略必测项。
 
 - 每项回传 `host`、`case`、实际输入 `sha256` 和 `status`。`fail`、`not-run`、`not-applicable` 分别记录失败、未执行、不适用，均不能通过阅读验收。
 - `pass` 还须有 `kind: reading`、同一构建标识 `build`、实际画面 `frameSha256`、`config`（字符串 `platform`、`backend` 含版本，另有 `permissions`、`input`、`font`、`color`，以及正数 `viewport: [宽,高]`、`dpr`）。`screen` 和 `operation` 是按清单同名字段采集的实测值，不能仅返回布尔结论。

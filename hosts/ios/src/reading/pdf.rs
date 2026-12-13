@@ -11,6 +11,9 @@ use hebi::{
     source::Cancellation,
 };
 
+#[path = "../../../pdf_details.rs"]
+mod metadata;
+
 pub(super) struct Layer {
     pub viewport: Viewport,
     pub text: TextLayer,
@@ -37,6 +40,8 @@ pub struct PageGlyph {
     pub stream: u32,
     pub index: u32,
     pub quad: Vec<PixelPoint>,
+    pub origin: Vec<f64>,
+    pub mcid: Option<u32>,
 }
 
 #[derive(uniffi::Record)]
@@ -51,6 +56,8 @@ pub struct PageSurface {
     pub dpr: f64,
     pub tiles: u32,
     pub rgba: Vec<u8>,
+    pub matrix: Vec<f64>,
+    pub details: String,
 }
 
 pub(super) fn render(
@@ -86,6 +93,8 @@ pub(super) fn render(
             text: g.unicode.unwrap_or(char::REPLACEMENT_CHARACTER).to_string(),
             stream: g.stream.0,
             index: g.index,
+            origin: g.origin.to_vec(),
+            mcid: g.marked.map(|m| m.mcid),
             quad: g
                 .quad
                 .iter()
@@ -109,6 +118,10 @@ pub(super) fn render(
         stride: width * 4,
         dpr: fitted.dpr,
         tiles,
+        matrix: viewport.transform().0.to_vec(),
+        details: metadata::details(pdf, &page, &prepared, cancel)
+            .map_err(failed)?
+            .to_string(),
         rgba,
     };
     let position = Anchor::pdf_page(page.reference);

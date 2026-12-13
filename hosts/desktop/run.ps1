@@ -2,10 +2,14 @@
 param(
     [string]$EpubRoot = $env:HEBI_EPUB_EXAMPLES,
     [string]$PdfRoot = $env:HEBI_PDF_EXAMPLES,
+    [string]$Matrix,
     [string]$Book
 )
 $ErrorActionPreference = 'Stop'
-if ($Book) {
+if ($Matrix) {
+    if ($Book) { throw 'Choose either -Matrix or -Book' }
+    $Matrix = (Resolve-Path -LiteralPath $Matrix).ProviderPath
+} elseif ($Book) {
     $Book = (Resolve-Path -LiteralPath $Book).ProviderPath
 } else {
     if ($EpubRoot) { $EpubRoot = (Resolve-Path -LiteralPath $EpubRoot).ProviderPath }
@@ -31,10 +35,17 @@ try {
     & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 "/out:$dir\Probe.exe" `
         "/r:$dir\Microsoft.Web.WebView2.Core.dll" "/r:$dir\Microsoft.Web.WebView2.WinForms.dll" `
         /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
-        "$PSScriptRoot\Native.cs" "$PSScriptRoot\Window.cs" "$PSScriptRoot\Probe.cs"
+        "$PSScriptRoot\Matrix.cs" "$PSScriptRoot\MatrixPdf.cs" "$PSScriptRoot\Native.cs" "$PSScriptRoot\Window.cs" "$PSScriptRoot\Probe.cs"
     if ($LASTEXITCODE) { throw 'Host build failed' }
     Copy-Item examples/web/cfi-map.js $dir -Force
-    if ($Book) {
+    if ($Matrix) {
+        $results = New-Item -ItemType Directory -Path (Join-Path $dir ("matrix-" + [guid]::NewGuid().ToString("N")))
+        Write-Host "evidence=$results"
+        Copy-Item hosts/matrix.js $dir -Force
+        & "$dir\Probe.exe" '--matrix' $Matrix "$results"
+        if ($LASTEXITCODE) { throw 'Matrix execution failed' }
+        & python -B scripts/native_results.py desktop $Matrix "$results"
+    } elseif ($Book) {
         & "$dir\Probe.exe" $Book
     } else {
         if (!$EpubRoot) { $EpubRoot = (Resolve-Path '../hebi-epub-fixtures').ProviderPath }

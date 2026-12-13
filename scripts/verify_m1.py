@@ -184,9 +184,14 @@ def check_pdf(data, case):
         require(text == a["text"], f"wrong PDF quote: {a}")
 
 
-def prepare(key, case, folder):
+def prepare(key, case, folder, *, prepared=False):
     path = folder / case["file"]
-    if path.suffix == ".epub":
+    if prepared:
+        if path.suffix == ".epub":
+            check_epub(path, case)
+        else:
+            check_pdf(path.read_bytes(), case)
+    elif path.suffix == ".epub":
         source = EPUB / path.stem
         if key == "mini":
             source = folder / "mini"
@@ -235,6 +240,7 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--external", action="store_true", help="all nine pinned external books instead of the controls")
     scope.add_argument("--case", choices=MAIN | CONTROLS)
+    parser.add_argument("--prepared", type=Path, help="check existing native test inputs instead of repacking")
     parser.add_argument("--host", choices=("web", "ios", "desktop"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--results", type=Path, help="verify a JSON array of host results")
@@ -259,7 +265,7 @@ def main():
             row = {"case": key, "expected": case, "actual": None, "status": "not-run"}
             report["cases"].append(row)
             try:
-                request = prepare(key, case, Path(tmp))
+                request = prepare(key, case, args.prepared or Path(tmp), prepared=args.prepared is not None)
                 row.update(sha256=request["sha256"], phases=request["phases"])
                 if args.driver:
                     request["host"] = args.host
