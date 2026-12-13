@@ -378,6 +378,19 @@ mod reading_helpers {
             Some((cross_chapter, hit.context.clone()))
         );
         assert_eq!(both.select(hit), None);
+
+        let chapter_only = Anchor::Epub {
+            cfi: "epubcfi(/6/2)".into(),
+            start: EpubPoint {
+                unit: Unit::ChildIndex,
+                ..epub_point(0, "OPS/ch1.xhtml", 0, Bias::After)
+            },
+            end: None,
+        };
+        let non_text_start = FrameGeometry::<StartOnlyOverlay>::new(chapter_only.clone(), None);
+        let non_text_both = FrameGeometry::<BothEndpointsOverlay>::new(chapter_only, None);
+        assert_eq!(non_text_start.project(&same_chapter), None);
+        assert_eq!(non_text_both.project(&same_chapter), None);
     }
 
     #[test]

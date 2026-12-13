@@ -2,7 +2,7 @@
 use super::{Receiver, Reply, Sender, fresh};
 use hebi::{
     epub::{cfi::Index, chapter::Chapter, publication::Progression},
-    locator::{Anchor, Bias, EpubPoint, PdfPoint},
+    locator::{Anchor, EpubPoint, PdfPoint},
     pdf::{
         Bootstrap, Page,
         graphics::{
@@ -26,6 +26,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
+#[path = "../pdf_details.rs"]
+mod metadata;
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Command {
@@ -45,6 +48,7 @@ pub(super) enum Command {
         y: u32,
     },
     Confirm,
+    Revoke,
     Hit {
         point: [f64; 2],
     },
@@ -146,10 +150,14 @@ impl Book<'_> {
             let (mut body, hits) = match self.content.read(&job).ok()? {
                 Input::Epub(input) => {
                     self.mount = Some(Mount::Epub(input));
-                    let cfi = self.index()?;
-                    let byte = cfi.text().find(|c: char| !c.is_whitespace())?;
-                    let position = cfi.anchor(&cfi.point(byte, Bias::After)?, None)?;
-                    let chapter = self.chapter()?;
+                    let Root::Epub(book) = self.reader.root(&self.content, 0)? else {
+                        return None;
+                    };
+                    let Some(Mount::Epub(input)) = self.mount.as_ref() else {
+                        return None;
+                    };
+                    let chapter = self.reader.chapter(view, input, 0)?;
+                    let position = book.reading_start(chapter, job.cancellation()).ok()?;
                     let texts: Vec<_> = chapter
                         .texts
                         .iter()
@@ -272,6 +280,16 @@ impl Book<'_> {
                     tile: Some(tile.layout()),
                 })
             }
+            Command::Revoke => {
+                let session = self.reader.session();
+                let event = Event::Revoked {
+                    instance: session.instance()?,
+                    generation: session.generation(),
+                };
+                self.reader.invalidate(event)?;
+                self.mount = None;
+                reply(json!({"revoked":true}))
+            }
             Command::Confirm => {
                 let id = view.pending()?.id;
                 let progress = self
@@ -327,12 +345,14 @@ fn render_pdf(
         .iter()
         .map(|g| {
             json!({
-                "quad":g.quad.map(|p|viewport.to_tile(p,[0,0])),"letter":g.unicode
+                "quad":g.quad.map(|p|viewport.to_tile(p,[0,0])),"letter":g.unicode,
+                "origin":g.origin,"stream":g.stream.0,"index":g.index,"mcid":g.marked.map(|m|m.mcid)
             })
         })
         .collect();
     let xref = *pdf.revisions().first()?;
     let body = json!({"width":width,"height":height,"rows":ROWS,"glyphs":glyphs,"page":page.reference.0,
+        "matrix":viewport.transform().0,"details":metadata::details(pdf,&page,&prepared,cancel).ok()?,
         "header":pdf.header().0,"startxref":xref.0,"physicalXref":pdf.physical(xref).ok()?.0});
     let position = Anchor::Pdf {
         start: PdfPoint {
@@ -391,12 +411,10 @@ pub(super) fn run(
     };
     let (epub, rtl, toc): (_, _, Vec<_>) = match root {
         Root::Epub(book) => {
-            let links: BTreeMap<_, _> = book
-                .toc(&cancel)
-                .ok()?
-                .into_iter()
-                .map(|link| (link.occurrence.0, link.label))
-                .collect();
+            let mut links = BTreeMap::new();
+            for link in book.toc(&cancel).ok()? {
+                links.entry(link.occurrence.0).or_insert(link.label);
+            }
             (
                 true,
                 book.progression() == Progression::Rtl,

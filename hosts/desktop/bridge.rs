@@ -172,3 +172,8 @@ pub extern "C" fn hebi_release(view: u64, lease: u64) -> bool {
 pub extern "C" fn hebi_outstanding() -> usize {
     guarded(|host| Some(host.views.len() + host.leases.len()))
 }
+
+#[cfg(test)]
+mod epub;
+#[cfg(test)]
+mod peak;

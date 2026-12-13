@@ -67,7 +67,9 @@ pub extern "C" fn hebi_apply(header: usize) -> usize {
     };
     TASK.with_borrow_mut(|task| {
         match command {
-            reading::Command::Open { name } => *task = Some(Box::pin(reading::run(name, bytes))),
+            reading::Command::Open { name, mode } => {
+                *task = Some(Box::pin(reading::run(name, bytes, mode)))
+            }
             reading::Command::OpenProtected => *task = Some(Box::pin(reading::protected(bytes))),
             _ => NEXT.set(Some((command, bytes))),
         }
