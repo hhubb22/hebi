@@ -1,5 +1,6 @@
 use super::{Affine, Cancellation, DisplayList, Error, Operation, Page, Point, PreparedPage};
 use crate::raster::{self, Clip, Format, Layout, Paint, Surface};
+use std::ops::Range;
 use std::rc::Rc;
 
 /// The page's visible rectangle in top-left, Y-down device pixels. Keep the
@@ -123,9 +124,10 @@ impl DisplayList {
     ) -> Result<(), raster::Error> {
         use raster::Error::*;
         // Match the rasterizer's 1/256 rounding and half-open center samples.
-        let bounds = viewport
+        let initial_bounds = viewport
             .size
             .map(|v| 0..((v * 256.).round() / 256. - 0.5).ceil() as u32);
+        let mut bounds = initial_bounds.clone();
         let mut mask: Option<Rc<Surface>> = None;
         let mut stack = Vec::new();
         let mut mask_budget = 16 * 1024 * 1024usize;
@@ -134,7 +136,8 @@ impl DisplayList {
             cancel.check().map_err(|_| Cancelled)?;
             // A page's final clip does not apply to its annotations.
             if prepared.is_some_and(|p| i == p.overlay_start) {
-                mask = None;
+                bounds = initial_bounds.clone();
+                release_mask(mask.take(), &mut mask_budget);
             }
             let state = &task.state;
             // A hidden Form is isolated: even its BBox mask is unnecessary.
@@ -157,8 +160,15 @@ impl DisplayList {
                 mask: mask.as_ref().map(|m| m.bytes()),
             };
             match &task.operation {
-                Operation::Save | Operation::BeginForm { .. } => stack.push(mask.clone()),
-                Operation::Restore | Operation::EndForm => mask = stack.pop().ok_or(InvalidPath)?,
+                Operation::Save | Operation::BeginForm { .. } => {
+                    stack.push((bounds.clone(), mask.clone()));
+                }
+                Operation::Restore | Operation::EndForm => {
+                    let (saved_bounds, saved_mask) = stack.pop().ok_or(InvalidPath)?;
+                    bounds = saved_bounds;
+                    let old = std::mem::replace(&mut mask, saved_mask);
+                    release_mask(old, &mut mask_budget);
+                }
                 Operation::Fill(..) | Operation::Stroke(_) | Operation::Image { .. }
                     if prepared.is_some() && !state.visible =>
                 {
@@ -189,6 +199,10 @@ impl DisplayList {
                     surface.draw_clipped(path, paint, matrix, clip, state.stroke, cancel)?;
                 }
                 Operation::Clip(path, rule) => {
+                    if let Some(rect) = raster::rect_clip_bounds(path, matrix)? {
+                        bounds = intersect_bounds(bounds, rect);
+                        continue;
+                    }
                     let Layout { width, height, .. } = surface.layout();
                     let layout = Layout {
                         width,
@@ -203,7 +217,8 @@ impl DisplayList {
                     data.resize(len, 0);
                     let mut next = Surface::new(layout, data.into())?.with_origin(surface.origin());
                     next.draw_clipped(path, Paint::Fill(*rule), matrix, clip, [255; 4], cancel)?;
-                    mask = Some(Rc::new(next));
+                    let old = mask.replace(Rc::new(next));
+                    release_mask(old, &mut mask_budget);
                 }
                 Operation::Image { reference, .. } => {
                     if let Some(page) = prepared {
@@ -216,5 +231,21 @@ impl DisplayList {
             }
         }
         cancel.check().map_err(|_| Cancelled)
+    }
+}
+
+fn intersect_bounds(a: [Range<u32>; 2], b: [Range<u32>; 2]) -> [Range<u32>; 2] {
+    [0, 1].map(|i| {
+        let start = a[i].start.max(b[i].start);
+        let end = a[i].end.min(b[i].end).max(start);
+        start..end
+    })
+}
+
+fn release_mask(mask: Option<Rc<Surface>>, budget: &mut usize) {
+    if let Some(rc) = mask
+        && Rc::strong_count(&rc) == 1
+    {
+        *budget += rc.bytes().len();
     }
 }

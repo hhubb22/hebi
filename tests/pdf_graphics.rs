@@ -479,3 +479,161 @@ fn utf8_real_marked_text_image_then_two_forms_with_clipped_paths() {
     assert_eq!(pixel(&image, 300, 400), BLUE);
     assert_eq!(pixel(&image, 560, 400), WHITE);
 }
+
+#[test]
+fn sequential_rectangular_clips_and_forms_do_not_exhaust_mask_budget() {
+    let mut ops = String::new();
+    for i in 0..24 {
+        let x = i * 20;
+        ops.push_str(&format!("q {x} 10 10 20 re W n 0 g 0 0 1404 1872 re f Q "));
+    }
+    let source = document(&[
+        CATALOG,
+        "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 1404 1872]/Resources<<>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+        &stream("", &ops),
+    ]);
+    let (page, list) = interpret(&source).unwrap();
+    let view = Viewport::new(&page, 1., 1.).unwrap();
+    let layout = Layout {
+        width: 1404,
+        height: 1872,
+        stride: 1404,
+        format: Format::Gray8,
+    };
+    let mut surface = Surface::new(layout, vec![255; layout.byte_len().unwrap()].into()).unwrap();
+    list.render_paths(&mut surface, &view, &Cancellation::default())
+        .unwrap();
+    // Device y for PDF y in [10, 30] on height 1872 is [1842, 1862).
+    let row = 1850 * 1404;
+    for i in 0..24 {
+        assert_eq!(surface.bytes()[row + i * 20 + 5], 0, "inside clip {i}");
+        assert_eq!(surface.bytes()[row + i * 20 + 15], 255, "outside clip {i}");
+    }
+
+    let mut form_ops = String::new();
+    for i in 0..24 {
+        form_ops.push_str(&format!("q 1 0 0 1 {} 10 cm /Child Do Q ", i * 20));
+    }
+    let form_doc = document(&[
+        CATALOG,
+        "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 1404 1872]/Resources<</XObject<</Child 5 0 R>>>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+        &stream("", &form_ops),
+        &stream("/Subtype/Form/BBox[0 0 10 20]", "0 g -5 -5 30 30 re f"),
+    ]);
+    let (page, list) = interpret(&form_doc).unwrap();
+    let view = Viewport::new(&page, 1., 1.).unwrap();
+    let mut surface = Surface::new(layout, vec![255; layout.byte_len().unwrap()].into()).unwrap();
+    list.render_paths(&mut surface, &view, &Cancellation::default())
+        .unwrap();
+    for i in 0..24 {
+        assert_eq!(surface.bytes()[row + i * 20 + 5], 0, "inside form {i}");
+        assert_eq!(surface.bytes()[row + i * 20 + 15], 255, "outside form {i}");
+    }
+}
+
+#[test]
+fn rotated_empty_and_mixed_rectangular_clips_match_exact_bounds_and_tiles() {
+    // 1. 90-degree rotated rectangle clip (axis-aligned after transform).
+    // 2. 45-degree rotated rectangle clip (non-axis-aligned, uses mask).
+    // 3. Disjoint and zero-area rectangular clip intersections, restored by Q.
+    // 4. Rectangular clip combined with a triangular clip mask.
+    let (page, list) = program(
+        "q 0 1 -1 0 12 4 cm 0 0 10 8 re W n 1 0 0 rg -20 -20 60 60 re f Q \
+         q 0.70710678 0.70710678 -0.70710678 0.70710678 24 8 cm 0 0 8 8 re W n 0 0 1 rg -20 -20 60 60 re f Q \
+         q 2 2 10 10 re W n q 20 20 10 10 re W n 0 g 0 0 48 32 re f Q \
+         q 2 2 0 10 re W n 0 g 0 0 48 32 re f Q Q",
+        "q 30 2 m 46 2 l 30 18 l h W n 32 4 10 10 re W n 0 g 0 0 48 32 re f Q",
+    )
+    .unwrap();
+    let view = Viewport::new(&page, 1., 1.).unwrap();
+    let full = draw(&list, &view, [0; 2], 48, 32);
+    // 90-degree rotated [0,10]x[0,8] -> PDF x in [4,12], y in [4,14] -> device x in [4,12), y in [18,28).
+    assert_eq!(pixel(&full, 8, 22), RED);
+    assert_eq!(pixel(&full, 3, 22), WHITE);
+    assert_eq!(pixel(&full, 12, 22), WHITE);
+    // 45-degree rotated square centered around PDF (24, 13.66) -> device (24, 18).
+    assert_eq!(pixel(&full, 24, 18), BLUE);
+    // Disjoint/zero-area clips painted nothing in PDF [2,12]x[2,12] (device x in [2,12), y in [20,30)).
+    assert_eq!(pixel(&full, 2, 29), WHITE);
+    // Triangle (30,2)-(46,2)-(30,18) intersected with rect [32,42]x[4,14]:
+    // PDF (34, 6) is inside both -> device (34, 25).
+    // PDF (40, 12) is inside rect but outside triangle (x+y = 52 > 48) -> device (40, 19).
+    // PDF (31, 4) is inside triangle but outside rect -> device (31, 27).
+    assert_eq!(pixel(&full, 34, 25), BLACK);
+    assert_eq!(pixel(&full, 40, 19), WHITE);
+    assert_eq!(pixel(&full, 31, 27), WHITE);
+
+    let tile = draw(&list, &view, [5, 7], 38, 22);
+    for y in 0..22 {
+        for x in 0..38 {
+            assert_eq!(pixel(&tile, x, y), pixel(&full, x + 5, y + 7), "{x},{y}");
+        }
+    }
+}
+
+#[test]
+fn sequential_non_rectangular_clips_refund_budget_while_nested_respect_peak_limit() {
+    let layout = Layout {
+        width: 1404,
+        height: 1872,
+        stride: 1404,
+        format: Format::Gray8,
+    };
+    let make_doc = |ops: &str| {
+        document(&[
+            CATALOG,
+            "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 1404 1872]/Resources<<>>>>",
+            "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+            &stream("", ops),
+        ])
+    };
+
+    // 20 sequential q ... <triangle> W n ... Q clips refund budget on Restore.
+    let mut seq_q = String::new();
+    for i in 0..20 {
+        let x = i * 30;
+        seq_q.push_str(&format!(
+            "q {x} 10 m {} 10 l {x} 30 l h W n 0 g 0 0 1404 1872 re f Q ",
+            x + 20
+        ));
+    }
+    let (page, list) = interpret(&make_doc(&seq_q)).unwrap();
+    let view = Viewport::new(&page, 1., 1.).unwrap();
+    let mut surface = Surface::new(layout, vec![255; layout.byte_len().unwrap()].into()).unwrap();
+    list.render_paths(&mut surface, &view, &Cancellation::default())
+        .unwrap();
+    let row = 1858 * 1404; // PDF y = 14
+    for i in 0..20 {
+        assert_eq!(surface.bytes()[row + i * 30 + 2], 0, "inside tri {i}");
+        assert_eq!(surface.bytes()[row + i * 30 + 25], 255, "outside tri {i}");
+    }
+
+    // 20 sequential unstacked non-rectangular clips refund budget on mask replacement.
+    let mut seq_replace = String::new();
+    for _ in 0..20 {
+        seq_replace.push_str("0 0 m 200 0 l 0 200 l h W n ");
+    }
+    seq_replace.push_str("0 g 0 0 1404 1872 re f");
+    let (page, list) = interpret(&make_doc(&seq_replace)).unwrap();
+    let view = Viewport::new(&page, 1., 1.).unwrap();
+    let mut surface = Surface::new(layout, vec![255; layout.byte_len().unwrap()].into()).unwrap();
+    list.render_paths(&mut surface, &view, &Cancellation::default())
+        .unwrap();
+    assert_eq!(surface.bytes()[1860 * 1404 + 10], 0);
+
+    // 7 nested live non-rectangular clips exceed the 16 MiB peak mask budget.
+    let nested = format!(
+        "{} {}",
+        "q 0 0 m 200 0 l 0 200 l h W n ".repeat(7),
+        "Q ".repeat(7)
+    );
+    let (page, list) = interpret(&make_doc(&nested)).unwrap();
+    let view = Viewport::new(&page, 1., 1.).unwrap();
+    let mut surface = Surface::new(layout, vec![255; layout.byte_len().unwrap()].into()).unwrap();
+    assert_eq!(
+        list.render_paths(&mut surface, &view, &Cancellation::default()),
+        Err(raster::Error::LimitExceeded)
+    );
+}
