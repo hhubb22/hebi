@@ -37,9 +37,9 @@ cargo build --locked --lib --target wasm32-unknown-unknown
 | 打开、取消与权限 | `cargo test --locked --lib --test source --test budget --test access` |
 | 容器、页树和定位 | `cargo test --locked --lib --test epub --test pdf --test pages --test locator` |
 | 视图与设备回执 | `cargo test --locked --test navigation --test presentation` |
-| 像素和刷新区域 | `cargo test --locked --test raster --test eink -- --show-output` |
+| 像素和刷新区域 | `cargo test --locked --test raster --test eink --test eink_replay -- --show-output`；[软件面板回放](docs/eink.md)另有 release 计量入口。 |
 | EPUB 原生分页和 PDF 页面合成 | `cargo test --locked --test epub_pages --test pdf_glyphs --test pdf_appearances` |
-| Web 阅读与重开 | 构建 [Web 阅读器](docs/web-host.md#打开本地文件)，再按[浏览器复验](docs/web-host.md#浏览器复验)运行两份自带对照和两份外部样例。 |
+| Web 阅读与重开 | 构建 [Web 阅读器](docs/web-host.md#打开本地文件)，按[浏览器复验](docs/web-host.md#浏览器复验)运行自带对照、9 份外部样例和 [翻页与保存竞态](docs/sidecar.md#web-翻页与保存竞态回放)。 |
 | 离线 OCR | [独立包的断网测试](docs/desktop-ocr.md#从仓库根目录复验)需要指定的 Ubuntu x86-64 运行时，根包不加载模型。 |
 
 ### 可选的外部样例

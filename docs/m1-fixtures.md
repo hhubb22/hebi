@@ -39,12 +39,11 @@ EPUB 的 `occurrence` 是从 0 起的 spine 序号；`start/end` 从 `<html>` �
 
 ## 接入宿主
 
-按 [Web 宿主说明](web-host.md#浏览器复验)构建 WASM 并准备浏览器。[Web 驱动](../examples/web/reading.mjs)已覆盖 `mini`、`multipage`、`rtl` 和 `offset`，不能用它宣称九份主样例全部通过。下方最后两条演示如何校验宿主另行归档的 UTF-8 JSON 结果数组，仓库不附带这些结果。`--driver` 必须放最后，可跟命令参数。
+按 [Web 宿主说明](web-host.md#浏览器复验)构建 WASM 并准备浏览器。[Web 驱动](../examples/web/reading.mjs)可复验两份自带对照和全部九份主样例。下方最后两条演示如何校验其他宿主另行归档的 UTF-8 JSON 结果数组，仓库不附带这些结果。[iOS 模拟器](ios-host.md)和 [Windows 双窗口](desktop-host.md)的 RTL 与 offset 结果仅覆盖各自的专项检查。`--driver` 必须放最后，可跟命令参数。
 
 ```sh
 python -B scripts/verify_m1.py --host web --driver node examples/web/reading.mjs
-python -B scripts/verify_m1.py --case rtl --host web --driver node examples/web/reading.mjs
-python -B scripts/verify_m1.py --case offset --host web --driver node examples/web/reading.mjs
+python -B scripts/verify_m1.py --external --host web --driver node examples/web/reading.mjs
 python -B scripts/verify_m1.py --external --host ios --results ios.json
 python -B scripts/verify_m1.py --external --host desktop --results desktop.json
 ```
@@ -77,5 +76,6 @@ print(json.dumps(dict(case=r["case"], host=r["host"], sha256=hashlib.sha256(data
 | 过滤链 | [PDF 流测试](../tests/pdf_streams.rs)使用合成数据，不含外部出版物。 |
 | PDF Standard | [R6 授权对照](pdf-standard.md)使用自建 CC0-1.0 的 `page-r6.pdf` 和 `objects-r6.pdf`。内容和角色凭据均为公开合成数据。 |
 | 扫描与混合页 | [裁片和混合页对照](../tests/fixtures/ocr/)取自美国《Federal Register》公开扫描件。[离线 OCR](desktop-ocr.md)列出标签、模型许可和断网复测步骤；模型需另行安装。 |
-| 出版物脚本 | [原创回环测试文档](../examples/web/script-document.js)仅供[隔离测试](web-host.md#出版物脚本隔离测试)，不能替代获准运行脚本的出版物。 |
-| 面板配置 | 实测时需登记获准使用的设备、固件、分辨率、波形、对齐和电源。仓库不分发固件。 |
+| 翻页与坐标 | 同一[生成器](../tests/fixtures/m1/controls.py)中的 `three_pages()` 用于[乱序回放](sidecar.md#web-翻页与保存竞态回放)，`cropped_page()` 用于[四方向命中](web-host.md#浏览器复验)。 |
+| 出版物脚本 | [原创 CC0 样书](epub-scripting.md)只在独立临时上下文中运行。普通 iframe 的[隔离测试](web-host.md#出版物脚本隔离测试)另计。 |
+| 面板配置 | [软件回放](eink.md)模拟 600×800 设备，不替代实物。实测时需登记获准使用的设备、固件、分辨率、波形、对齐和电源。仓库不分发固件。 |
