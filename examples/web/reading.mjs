@@ -78,7 +78,7 @@ async function open() {
 async function turn(action) {
   if (action.startsWith("toc:")) {
     await page.click("#contents");
-    await page.locator("#toc button").nth(Number(action.split(":")[1]) - 1).click();
+    await page.locator("#toc nav button").nth(Number(action.split(":")[1]) - 1).click();
   } else await page.click(action === "previous" ? "#prev" : "#" + action);
   await ready();
 }

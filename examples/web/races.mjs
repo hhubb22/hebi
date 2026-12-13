@@ -309,7 +309,7 @@ async function reopen(tab, count) {
 
 async function restore(tab, original) {
   await tab.click("#contents");
-  await tab.locator("#toc button").first().click();
+  await tab.locator("#toc nav button").first().click();
   await ready(tab, "1 / 3", 1);
   assert.equal(await tab.textContent("#notice"), "其他窗口正在记录进度");
   const first = await screen(tab, 3, "MMMMM");
@@ -328,7 +328,7 @@ async function restore(tab, original) {
   await screen(tab, 3, "MMMMM");
   assert.deepEqual((await journal(tab, 5, [1])).entries[0], original);
   await tab.click("#contents");
-  await tab.locator("#toc button").last().click();
+  await tab.locator("#toc nav button").last().click();
   await ready(tab, "3 / 3", 1);
 }
 
