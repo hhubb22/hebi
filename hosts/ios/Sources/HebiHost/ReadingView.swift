@@ -42,8 +42,8 @@ public final class ReadingView: NSObject, WKNavigationDelegate {
         let time = clock ?? ReadingClock()
         let (session, info) = try await worker.readBook {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let session = try ReadingSession(requiredVersion: requiredVersion, path: file.path,
-                                             directory: directory.path, clock: time, expires: expires)
+            let session = try ReadingSession(requiredVersion: requiredVersion, path: file.path(percentEncoded: false),
+                                             directory: directory.path(percentEncoded: false), clock: time, expires: expires)
             return (session, try session.info())
         }
         guard time.now() < expires else {

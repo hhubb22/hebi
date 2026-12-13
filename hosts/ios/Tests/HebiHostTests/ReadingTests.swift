@@ -22,10 +22,10 @@ private final class SchemeTask: NSObject, WKURLSchemeTask {
 }
 
 final class ReadingTests: XCTestCase {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
 
     override func tearDownWithError() throws {
-        if FileManager.default.fileExists(atPath: directory.path) {
+        if FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) {
             try FileManager.default.removeItem(at: directory)
         }
     }
@@ -82,12 +82,7 @@ final class ReadingTests: XCTestCase {
             let config = WKSnapshotConfiguration()
             config.rect = web.bounds
             config.afterScreenUpdates = true
-            image = try await withCheckedThrowingContinuation { result in
-                web.takeSnapshot(with: config) { snapshot, error in
-                    if let snapshot { result.resume(returning: snapshot) }
-                    else { result.resume(throwing: error ?? URLError(.cannotDecodeContentData)) }
-                }
-            }
+            image = try await web.takeSnapshot(with: config)
         } else {
             // Include the visible scroll viewport and its restored highlight layer.
             image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
@@ -310,8 +305,8 @@ final class ReadingTests: XCTestCase {
     }
 
     func testHandshakeAndLeases() async throws {
-        let path = try fixture("styled.epub").path
-        let directory = self.directory.path
+        let path = try fixture("styled.epub").path(percentEncoded: false)
+        let directory = self.directory.path(percentEncoded: false)
         try await DispatchQueue(label: "hebi.test.lease").readBook {
             let clock = TestClock()
             func create(_ version: UInt32) throws -> ReadingSession {
