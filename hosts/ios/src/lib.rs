@@ -9,11 +9,12 @@ use std::sync::{Arc, Mutex};
 uniffi::setup_scaffolding!();
 
 const URL: &str = "hebi-reader://book/chapter.html";
-const HTML: &str = r#"<!DOCTYPE html><meta charset="utf-8">
+const HTML: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<style>body{font:16px/24px monospace;margin:0}p{margin:0}</style>
-<p id="source">Read this short line and follow the anchor</p>"#;
+<title>Chapter</title>
+<style>body{font:16px/24px monospace;margin:0}h1,p{margin:0}</style></head>
+<body><main><article><h1>Chapter</h1><p id="source">Read this short line and follow the anchor</p></article></main></body></html>"#;
 
 #[derive(uniffi::Record)]
 pub struct Anchor {
@@ -141,5 +142,25 @@ mod tests {
         assert!(view.resource(URL.into()).is_none());
         assert!(view.release_frame(current.lease));
         assert!(!view.release_frame(current.lease));
+    }
+
+    #[test]
+    fn chapter_html_has_semantic_landmarks_and_valid_anchor() {
+        let view = ReaderView::new();
+        let html = String::from_utf8(view.resource(URL.into()).unwrap()).unwrap();
+        assert!(html.contains("<main><article><h1>Chapter</h1>"));
+        assert!(html.contains(r#"<p id="source">"#));
+        let anchor = view.anchor().unwrap();
+        assert_eq!(anchor.element, "source");
+        let text = html
+            .split_once(r#"id="source">"#)
+            .unwrap()
+            .1
+            .split_once("</p>")
+            .unwrap()
+            .0;
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let slice = &units[anchor.start as usize..anchor.end as usize];
+        assert_eq!(String::from_utf16(slice).unwrap(), "anchor");
     }
 }
