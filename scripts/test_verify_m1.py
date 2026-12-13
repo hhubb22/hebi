@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZIP_STORED, ZipFile
 
+import native_results
 import verify_m1 as m1
 
 
@@ -66,6 +67,28 @@ class Fixtures(unittest.TestCase):
         self.cases["multipage"]["anchors"][1]["origin"][1] -= 1
         with self.assertRaisesRegex(ValueError, "wrong glyph"):
             m1.check_pdf(pdf, self.cases["multipage"])
+
+    def test_prepared_inputs_are_rechecked_without_repacking(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for key in m1.CONTROLS:
+                case = self.cases[key]
+                first = m1.prepare(key, case, folder)
+                self.assertEqual(first, m1.prepare(key, case, folder, prepared=True))
+            path = Path(first["path"])
+            path.write_bytes(path.read_bytes() + b"changed")
+            with self.assertRaisesRegex(ValueError, "source changed"):
+                m1.prepare("multipage", self.cases["multipage"], folder, prepared=True)
+            self.assertTrue(path.read_bytes().endswith(b"changed"))
+
+    def test_native_ink_rejects_blank_or_selection_background(self):
+        bar = [8, 8, 2, 2, 2, 2, 2, 2]
+        stem = [2, 2, 2, 8, 8, 2, 2, 2]
+        self.assertEqual(native_results.angle(bar, stem), 0)
+        self.assertEqual(native_results.angle(stem, bar[::-1]), 90)
+        for uniform in ([0]*8, [8]*8):
+            with self.assertRaises(ValueError):
+                native_results.angle(uniform, uniform)
 
     def test_input_check_is_not_reading(self):
         result = cli()

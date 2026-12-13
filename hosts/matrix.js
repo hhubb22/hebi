@@ -56,6 +56,12 @@ function probe(action, arg) {
   if (action === "ready") return window.loaded;
   if (action === "metrics") return [innerWidth, innerHeight, parseFloat(getComputedStyle(document.body).fontSize)];
   if (action !== "select") throw Error("unknown probe");
+  if (!document.getElementById("matrix-selection")) {
+    const style = document.createElementNS(document.documentElement.namespaceURI, "style");
+    style.id = "matrix-selection";
+    style.textContent = "::selection { color: #000; background-color: transparent; }";
+    document.head.append(style);
+  }
   const r = document.createRange();
   r.setStart(node(arg.start), arg.start.at(-1));
   r.setEnd(node(arg.end), arg.end.at(-1));

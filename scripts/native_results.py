@@ -51,11 +51,21 @@ def paths(data, width, height, matrix):
         return pixel(x * scale, bottom - y * scale)
 
     gray = b"\xb3" * 3
-    nearest = lambda n: math.floor(n / scale + 0.5)
+    def nearest(n):
+        return math.floor(n / scale + 0.5)
+
+    # Recover stroke centers in device coordinates. At 1x a half-pixel
+    # boundary belongs to the following pixel on both device axes.
+    def edge(start):
+        return math.floor((start - scale / 2) / scale + 0.5)
+
+    left, top = edge(xblue[0]), edge(yblue[0])
+    right = nearest(xblue[-1] + 1 + scale / 2)
+    base = nearest(yblue[-1] + 1 + scale / 2)
+
     return dict(line=list(map(nearest, (x, bottom-y, x, bottom-start))),
                 dash=[nearest(runs[3]-runs[2]), nearest(runs[4]-runs[3])],
-                blueRect=[math.floor(xblue[0]/scale), math.floor((bottom-yblue[-1]-1)/scale),
-                          nearest(len(xblue))+1, nearest(len(yblue))+1],
+                blueRect=[left, nearest(bottom)-base, right-left, base-top],
                 grayCurve=sample(350, 366) == gray and sample(310, 366) == b"\xff"*3 and sample(310, 321) == gray)
 
 

@@ -65,6 +65,11 @@ extension ReadingTests {
         var book = try await open("matrix/" + req.path)
         defer { book.close() }
         let first = (CACurrentMediaTime() - start) * 1000
+        if name == "simple" {
+            // Inspect one-unit strokes on an integral two-pixel grid.
+            let width = book.view.bounds.width * UIScreen.main.scale
+            try await book.show(index: 0, zoom: 1224 / width)
+        }
         let image = try await matrixImage(book)
         let png = try XCTUnwrap(image.pngData())
         try png.write(to: out.appendingPathComponent(name + ".png"))
@@ -259,17 +264,39 @@ extension ReadingTests {
         XCTAssertFalse(reader.current(range.token))
         XCTAssertEqual(reader.index, 2)
         XCTAssertTrue(reader.marks.isEmpty)
+        let current = try XCTUnwrap(reader.token)
+        for token in [range.token, current, current] {
+            do { _ = try reader.session.confirm(token: token); XCTFail("accepted duplicate or stale display") }
+            catch ReadingError.Stale {}
+        }
         for _ in 0..<2 {
             do { try await reader.save(range); XCTFail("accepted a stale selection") }
             catch ReadingError.Stale {}
         }
         try await drain(reader)
+        // The same document name with a different revision must not inherit A or C.
+        let replacement = directory.appendingPathComponent("race.pdf")
+        try FileManager.default.copyItem(at: fixture("two-pages.pdf"), to: replacement)
+        let changed = try await ReadingView.open(file: replacement, directory: directory,
+            frame: CGRect(x: 0, y: 60, width: 320, height: 480))
+        defer { changed.close() }
+        let window = try XCTUnwrap(UIApplication.shared.delegate?.window ?? nil)
+        window.addSubview(changed.view)
+        try await changed.show(index: changed.index)
+        XCTAssertFalse(changed.info.restored)
+        XCTAssertTrue(changed.marks.isEmpty)
+        try await drain(changed)
         let again = try await open("matrix/race.pdf", clock: clock, expires: 60_000)
         defer { again.close() }
         XCTAssertEqual(again.index, 2)
         XCTAssertTrue(again.marks.isEmpty)
         try await again.show(index: 0)
         XCTAssertEqual(again.marks, [range.selection])
+        let last = try XCTUnwrap(again.token)
+        again.view.isHidden = true
+        try again.session.revoke()
+        XCTAssertNil(again.session.hitPdf(token: last, x: 32, y: 80))
+        XCTAssertThrowsError(try again.session.confirm(token: last))
         clock.expire()
         do { try await again.show(index: 1); XCTFail("accepted an expired grant") }
         catch ReadingError.Stale {}

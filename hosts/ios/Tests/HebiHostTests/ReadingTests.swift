@@ -22,7 +22,7 @@ private final class SchemeTask: NSObject, WKURLSchemeTask {
 }
 
 final class ReadingTests: XCTestCase {
-    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 
     override func tearDownWithError() throws {
         if FileManager.default.fileExists(atPath: directory.path) {
