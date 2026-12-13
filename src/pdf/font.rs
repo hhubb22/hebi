@@ -62,6 +62,9 @@ pub struct Font {
     encoding: Encoding,
     widths: Option<Box<[f64; 256]>>,
     matrix: Affine,
+    /// Descent and ascent in em units for the text selection cell.
+    pub(super) vertical: [f64; 2],
+    has_to_unicode: bool,
     commands: usize,
 }
 
@@ -80,6 +83,16 @@ impl Font {
     /// Maps path coordinates into text space, before text size and page transforms.
     pub fn font_matrix(&self) -> Affine {
         self.matrix
+    }
+
+    /// Use the same encoding and Differences as glyph selection. An explicit
+    /// ToUnicode has priority; do not invent a reading for an unsupported CMap.
+    pub(super) fn unicode(&self, code: u8) -> Option<char> {
+        if self.has_to_unicode {
+            return None;
+        }
+        let name = self.encoding.name(code, &self.program)?;
+        pdfrum_type1::unicode_from_glyph_name(name)
     }
 
     /// Resolve one original string byte, not a Unicode scalar or a glyph id.
@@ -292,11 +305,21 @@ impl Reader<'_, '_> {
             }
         };
         let encoding = self.encoding(font, &program, flags & 4 != 0)?;
+        let vertical = match (descriptor.get(b"/Descent"), descriptor.get(b"/Ascent")) {
+            (Some(d), Some(a)) => [
+                pages::real(&self.resolve(d)?)? / 1000.,
+                pages::real(&self.resolve(a)?)? / 1000.,
+            ],
+            _ if base == b"/Helvetica" => [-0.207, 0.718],
+            _ => [-0.2, 0.8],
+        };
         Ok(Font {
             program,
             matrix,
             encoding,
             widths,
+            vertical,
+            has_to_unicode: font.get(b"/ToUnicode").is_some_and(|v| v != b"null"),
             commands: limits.glyph_commands.min(16_384),
         })
     }

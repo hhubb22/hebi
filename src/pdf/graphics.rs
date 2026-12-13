@@ -1,12 +1,20 @@
 //! Interpret a page once, in PDF order. The resulting tasks use default user
 //! space, independent of the viewport, tile boundaries and raster resolution.
 
+mod appearance;
+mod content;
+pub mod glyphs;
+mod image;
 mod render;
+pub use appearance::PreparedPage;
+pub use content::MarkedContent;
+pub use image::Image;
 pub use render::Viewport;
 
 use super::pages::{Object, real, reference};
 use super::{Bootstrap, Budget, Cancellation, Cursor, Error, ObjectRef, Page, Result, Stream};
 use crate::raster::{Affine, FillRule, MAX_COMMANDS, MAX_DASH, PathCommand, Point};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const MAX_DEPTH: usize = 64;
@@ -32,9 +40,29 @@ pub struct State {
     pub fill: [u8; 4],
     /// Effective resource dictionary, including indirect references.
     pub resources: Arc<[u8]>,
+    /// Default optional-content visibility, independent of clipping.
+    pub visible: bool,
+    /// Innermost MCID in this program. A Form has its own namespace.
+    pub marked: Option<MarkedContent>,
 }
 
 impl State {
+    fn new(page: &Page) -> Self {
+        Self {
+            ctm: Affine::IDENTITY,
+            width: 1.,
+            dash: Arc::from([]),
+            phase: 0.,
+            stroke_space: ColorSpace::DeviceGray,
+            fill_space: ColorSpace::DeviceGray,
+            stroke: [0, 0, 0, 255],
+            fill: [0, 0, 0, 255],
+            resources: Arc::from(page.resources.as_slice()),
+            visible: true,
+            marked: None,
+        }
+    }
+
     fn color(&mut self, op: &[u8], args: &[&[u8]]) -> Result<()> {
         use ColorSpace::*;
         let (space, color) = if op[0].is_ascii_uppercase() {
@@ -121,29 +149,9 @@ impl Bootstrap<'_> {
     /// list escapes on invalid input, resource failure or cancellation.
     pub fn display_list(&self, page: &Page, cancel: &Cancellation) -> Result<DisplayList> {
         let streams = self.page_contents(page.reference, cancel)?;
-        let mut interpreter = Interpreter {
-            pdf: self,
-            cancel,
-            tasks: Vec::new(),
-            active: Vec::new(),
-            operations: self.limits.entries.min(MAX_OPERATIONS),
-            content_bytes: self.limits.decoded_bytes,
-            resource_bytes: self.limits.section_bytes,
-            references: Budget::new(self.limits),
-        };
+        let mut interpreter = Interpreter::new(self, page.reference, cancel);
         charge(&mut interpreter.resource_bytes, page.resources.len())?;
-        let state = State {
-            ctm: Affine::IDENTITY,
-            width: 1.,
-            dash: Arc::from([]),
-            phase: 0.,
-            stroke_space: ColorSpace::DeviceGray,
-            fill_space: ColorSpace::DeviceGray,
-            stroke: [0, 0, 0, 255],
-            fill: [0, 0, 0, 255],
-            resources: Arc::from(page.resources.as_slice()),
-        };
-        interpreter.run(&streams, state)?;
+        interpreter.run(&streams, State::new(page))?;
         cancel.check()?;
         Ok(DisplayList(interpreter.tasks))
     }
@@ -151,13 +159,34 @@ impl Bootstrap<'_> {
 
 struct Interpreter<'a, 'src> {
     pdf: &'a Bootstrap<'src>,
+    page: ObjectRef,
     cancel: &'a Cancellation,
     tasks: Vec<Task>,
     active: Vec<ObjectRef>,
+    layers: Option<content::Layers>,
+    targets: Option<content::Targets>,
     operations: usize,
     content_bytes: usize,
     resource_bytes: usize,
     references: Budget,
+}
+
+impl<'a, 'src> Interpreter<'a, 'src> {
+    fn new(pdf: &'a Bootstrap<'src>, page: ObjectRef, cancel: &'a Cancellation) -> Self {
+        Self {
+            pdf,
+            page,
+            cancel,
+            tasks: Vec::new(),
+            active: Vec::new(),
+            layers: None,
+            targets: None,
+            operations: pdf.limits.entries.min(MAX_OPERATIONS),
+            content_bytes: pdf.limits.decoded_bytes,
+            resource_bytes: pdf.limits.section_bytes,
+            references: Budget::new(pdf.limits),
+        }
+    }
 }
 
 fn charge(left: &mut usize, amount: usize) -> Result<()> {
@@ -293,7 +322,7 @@ struct Scope {
     stack: Vec<State>,
     path: Path,
     text: bool,
-    marked: usize,
+    marked: Vec<(Option<MarkedContent>, bool)>,
 }
 
 impl Interpreter<'_, '_> {
@@ -347,7 +376,7 @@ impl Interpreter<'_, '_> {
             stack: Vec::new(),
             path: Path::default(),
             text: false,
-            marked: 0,
+            marked: Vec::new(),
         };
         // An array is one program. Only the source position and lexical
         // cursor restart; even pending operands belong to the same scope.
@@ -375,7 +404,7 @@ impl Interpreter<'_, '_> {
             }
         }
         if scope.text
-            || scope.marked != 0
+            || !scope.marked.is_empty()
             || !scope.stack.is_empty()
             || !args.is_empty()
             || !scope.path.commands.is_empty()
@@ -420,7 +449,10 @@ impl Interpreter<'_, '_> {
             }
             b"Q" => {
                 numbers::<0>(args)?;
+                // Marked-content nesting is independent of the graphics stack.
+                let content = (state.marked, state.visible);
                 *state = scope.stack.pop().ok_or(Error::Invalid)?;
+                (state.marked, state.visible) = content;
                 self.emit(loc, state, Operation::Restore)?;
             }
             b"cm" => state.ctm = concat(state.ctm, numbers(args)?)?,
@@ -444,30 +476,7 @@ impl Interpreter<'_, '_> {
                 self.xobject(loc, state, name)?;
             }
             b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" => {
-                let arity = match op {
-                    b"EMC" => 0,
-                    b"BDC" | b"DP" => 2,
-                    _ => 1,
-                };
-                if args.len() != arity || arity > 0 && !args[0].starts_with(b"/") {
-                    return Err(Error::Invalid);
-                }
-                match op {
-                    b"BMC" | b"BDC" => scope.marked += 1,
-                    b"EMC" => scope.marked = scope.marked.checked_sub(1).ok_or(Error::Invalid)?,
-                    _ => (),
-                }
-                if scope.marked > MAX_DEPTH {
-                    return Err(Error::Limit);
-                }
-                self.emit(
-                    loc,
-                    state,
-                    Operation::Marked {
-                        operator: op.to_vec(),
-                        operands: args.iter().map(|a| a.to_vec()).collect(),
-                    },
-                )?;
+                self.mark(scope, loc, op, args)?;
             }
             _ => {
                 text_operator(op, args, &mut scope.text)?;
@@ -484,18 +493,36 @@ impl Interpreter<'_, '_> {
         Ok(())
     }
 
-    fn xobject(&mut self, loc: Location, parent: &State, name: &[u8]) -> Result<()> {
-        charge(&mut self.resource_bytes, parent.resources.len())?;
-        let resources = Cursor(&parent.resources).dict()?;
-        let objects = self.pdf.resolve_from(
-            resources.get(b"/XObject").ok_or(Error::Invalid)?,
-            None,
-            &mut self.references,
-            self.cancel,
-        )?;
-        charge(&mut self.resource_bytes, objects.len())?;
+    fn resolve(&mut self, raw: &[u8], owner: Option<ObjectRef>) -> Result<Vec<u8>> {
+        let bytes = self
+            .pdf
+            .resolve_from(raw, owner, &mut self.references, self.cancel)?;
+        charge(&mut self.resource_bytes, bytes.len())?;
+        Ok(bytes)
+    }
+
+    fn resource(&mut self, state: &State, kind: &[u8], name: &[u8]) -> Result<Vec<u8>> {
+        charge(&mut self.resource_bytes, state.resources.len())?;
+        let resources = Cursor(&state.resources).dict()?;
+        let objects = self.resolve(resources.get(kind).ok_or(Error::Invalid)?, None)?;
         let dict = Cursor(&objects).dict()?;
-        let id = reference(&mut Cursor(dict.get(name).ok_or(Error::Invalid)?))?;
+        Ok(dict.get(name).ok_or(Error::Invalid)?.to_vec())
+    }
+
+    fn xobject(&mut self, loc: Location, parent: &State, name: &[u8]) -> Result<()> {
+        let raw = self.resource(parent, b"/XObject", name)?;
+        let id = reference(&mut Cursor(&raw))?;
+        self.invoke(loc, parent, name, id, None)
+    }
+
+    fn invoke(
+        &mut self,
+        loc: Location,
+        parent: &State,
+        name: &[u8],
+        id: ObjectRef,
+        rect: Option<[f64; 4]>,
+    ) -> Result<()> {
         if self.active.contains(&id) {
             return Err(Error::Cycle);
         }
@@ -509,11 +536,15 @@ impl Interpreter<'_, '_> {
         };
         charge(&mut self.resource_bytes, dictionary.len())?;
         let dict = Cursor(&dictionary).dict()?;
+        let mut caller = parent.clone();
+        if let Some(raw) = dict.get(b"/OC").filter(|v| *v != b"null") {
+            caller.visible &= self.visible(raw)?;
+        }
         match dict.get(b"/Subtype") {
-            Some(b"/Image") => {
+            Some(b"/Image") if rect.is_none() => {
                 return self.emit(
                     loc,
-                    parent,
+                    &caller,
                     Operation::Image {
                         name: name.to_vec(),
                         reference: id,
@@ -526,12 +557,10 @@ impl Interpreter<'_, '_> {
         if self.active.len() == MAX_FORMS {
             return Err(Error::Limit);
         }
-        let mut child = parent.clone();
+        let mut child = caller.clone();
+        child.marked = None;
         if let Some(raw) = dict.get(b"/Resources").filter(|v| *v != b"null") {
-            let bytes = self
-                .pdf
-                .resolve_from(raw, Some(id), &mut self.references, self.cancel)?;
-            charge(&mut self.resource_bytes, bytes.len())?;
+            let bytes = self.resolve(raw, Some(id))?;
             Cursor(&bytes).dict()?;
             child.resources = bytes.into();
         }
@@ -539,10 +568,13 @@ impl Interpreter<'_, '_> {
             child.ctm = concat(parent.ctm, self.array(raw)?)?;
         }
         let bbox = self.array(dict.get(b"/BBox").ok_or(Error::Invalid)?)?;
+        if let Some(rect) = rect {
+            child.ctm = appearance::placement(child.ctm, bbox, rect)?;
+        }
         let form = self.pdf.stream(id, self.cancel)?;
         self.emit(
             loc,
-            parent,
+            &caller,
             Operation::BeginForm {
                 name: name.to_vec(),
                 reference: id,
@@ -556,23 +588,16 @@ impl Interpreter<'_, '_> {
         self.active.push(id);
         self.run(&[form], child)?;
         self.active.pop();
-        self.emit(loc, parent, Operation::EndForm)
+        self.emit(loc, &caller, Operation::EndForm)
     }
 
     fn array<const N: usize>(&mut self, raw: &[u8]) -> Result<[f64; N]> {
-        let bytes = self
-            .pdf
-            .resolve_from(raw, None, &mut self.references, self.cancel)?;
+        let bytes = self.resolve(raw, None)?;
         let mut input = Cursor(&bytes);
         input.expect(b"[")?;
         let mut values = [0.; N];
         for value in &mut values {
-            *value = real(&self.pdf.resolve_from(
-                input.value(0)?,
-                None,
-                &mut self.references,
-                self.cancel,
-            )?)?;
+            *value = real(&self.resolve(input.value(0)?, None)?)?;
         }
         input.expect(b"]")?;
         Ok(values)

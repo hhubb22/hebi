@@ -42,6 +42,9 @@ pub struct Annotation {
     pub page: ObjectRef,
     pub reference: Option<ObjectRef>,
     pub subtype: Vec<u8>,
+    pub flags: u32,
+    /// The native /OC reference or membership dictionary.
+    pub optional_content: Option<Vec<u8>>,
     pub contents: Option<TextString>,
     pub title: Option<TextString>,
     pub subject: Option<TextString>,
@@ -243,6 +246,14 @@ impl Reader<'_, '_> {
             page,
             reference: id,
             subtype,
+            flags: match self.field(dict, b"/F")? {
+                Some(raw) => Cursor(&raw).number()?.try_into()?,
+                None => 0,
+            },
+            optional_content: dict
+                .get(b"/OC")
+                .filter(|v| *v != b"null")
+                .map(<[u8]>::to_vec),
             contents: self.text(dict, b"/Contents")?,
             title: self.text(dict, b"/T")?,
             subject: self.text(dict, b"/Subj")?,

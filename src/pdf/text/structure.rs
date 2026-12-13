@@ -22,11 +22,19 @@ pub struct StructureElement {
     pub children: Vec<StructureKid>,
 }
 
-/// Ordered /K entries. MCIDs here are scoped to the page content, not Forms.
+/// Ordered /K entries. A Form /Stm owns a distinct MCID namespace.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StructureKid {
     Element(Box<StructureElement>),
-    MarkedContent { page: ObjectRef, mcid: u32 },
+    MarkedContent {
+        page: ObjectRef,
+        mcid: u32,
+    },
+    FormContent {
+        page: ObjectRef,
+        stream: ObjectRef,
+        mcid: u32,
+    },
 }
 
 type Parents = BTreeMap<u32, Vec<Option<ObjectRef>>>;
@@ -178,15 +186,19 @@ impl Reader<'_, '_> {
                             children: self.children(id, &child, page, parents, depth + 1)?,
                         }))
                     }
-                    Some(b"/MCR") if depth != 0 && child.get(b"/Stm").is_none() => {
+                    Some(b"/MCR") if depth != 0 => {
+                        if child.get(b"/StmOwn").is_some() {
+                            return Err(Error::Unsupported);
+                        }
                         let page = optional_ref(&child, b"/Pg")?.or(page);
-                        self.marked(owner, page, child.number(b"/MCID")?, parents)?
+                        let stream = optional_ref(&child, b"/Stm")?;
+                        self.marked(owner, page, stream, child.number(b"/MCID")?, parents)?
                     }
                     Some(b"/MCR" | b"/OBJR") => return Err(Error::Unsupported),
                     _ => return Err(Error::Invalid),
                 }
             } else if depth != 0 {
-                self.marked(owner, page, Cursor(value).number()?, parents)?
+                self.marked(owner, page, None, Cursor(value).number()?, parents)?
             } else {
                 return Err(Error::Invalid);
             };
@@ -201,11 +213,25 @@ impl Reader<'_, '_> {
         &mut self,
         owner: ObjectRef,
         page: Option<ObjectRef>,
+        stream: Option<ObjectRef>,
         id: u64,
         parents: &Parents,
     ) -> Result<StructureKid> {
         let page = page.ok_or(Error::Invalid)?;
-        let bytes = self.page(page)?;
+        let mut bytes = self.page(page)?;
+        if let Some(stream) = stream {
+            let Object::Stream { dictionary, .. } =
+                self.pdf
+                    .read_object(stream, &mut self.budget, self.cancel)?
+            else {
+                return Err(Error::Invalid);
+            };
+            self.charge(dictionary.len())?;
+            if Cursor(&dictionary).dict()?.get(b"/Subtype") != Some(b"/Form") {
+                return Err(Error::Unsupported);
+            }
+            bytes = dictionary;
+        }
         let key = Cursor(&bytes)
             .dict()?
             .number(b"/StructParents")?
@@ -214,6 +240,9 @@ impl Reader<'_, '_> {
         if parents.get(&key).and_then(|refs| refs.get(mcid as usize)) != Some(&Some(owner)) {
             return Err(Error::Invalid);
         }
-        Ok(StructureKid::MarkedContent { page, mcid })
+        Ok(match stream {
+            Some(stream) => StructureKid::FormContent { page, stream, mcid },
+            None => StructureKid::MarkedContent { page, mcid },
+        })
     }
 }

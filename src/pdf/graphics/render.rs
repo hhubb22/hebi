@@ -1,4 +1,4 @@
-use super::{Affine, Cancellation, DisplayList, Error, Operation, Page, Point};
+use super::{Affine, Cancellation, DisplayList, Error, Operation, Page, Point, PreparedPage};
 use crate::raster::{self, Clip, Format, Layout, Paint, Surface};
 use std::rc::Rc;
 
@@ -89,13 +89,36 @@ impl Viewport {
     }
 }
 
+impl PreparedPage {
+    /// Replay in PDF order under the default optional-content configuration.
+    /// Discard the tile on any error or cancellation.
+    pub fn render(
+        &self,
+        surface: &mut Surface,
+        viewport: &Viewport,
+        cancel: &Cancellation,
+    ) -> Result<(), raster::Error> {
+        self.list.replay(surface, viewport, Some(self), cancel)
+    }
+}
+
 impl DisplayList {
-    /// Replay the vector subset, including nested Form paths. Text and image
-    /// slots are not painted. Discard the tile on any error or cancellation.
+    /// Diagnostic vector replay including all layers. Text and image slots
+    /// are not painted. Use PreparedPage for default visibility and images.
     pub fn render_paths(
         &self,
         surface: &mut Surface,
         viewport: &Viewport,
+        cancel: &Cancellation,
+    ) -> Result<(), raster::Error> {
+        self.replay(surface, viewport, None, cancel)
+    }
+
+    fn replay(
+        &self,
+        surface: &mut Surface,
+        viewport: &Viewport,
+        prepared: Option<&PreparedPage>,
         cancel: &Cancellation,
     ) -> Result<(), raster::Error> {
         use raster::Error::*;
@@ -106,9 +129,28 @@ impl DisplayList {
         let mut mask: Option<Rc<Surface>> = None;
         let mut stack = Vec::new();
         let mut mask_budget = 16 * 1024 * 1024usize;
-        for task in self.tasks() {
+        let mut hidden_forms = 0;
+        for (i, task) in self.tasks().iter().enumerate() {
             cancel.check().map_err(|_| Cancelled)?;
+            // A page's final clip does not apply to its annotations.
+            if prepared.is_some_and(|p| i == p.overlay_start) {
+                mask = None;
+            }
             let state = &task.state;
+            // A hidden Form is isolated: even its BBox mask is unnecessary.
+            // In a hidden BDC sequence, by contrast, state changes still apply.
+            if hidden_forms != 0
+                || (prepared.is_some()
+                    && !state.visible
+                    && matches!(task.operation, Operation::BeginForm { .. }))
+            {
+                match task.operation {
+                    Operation::BeginForm { .. } => hidden_forms += 1,
+                    Operation::EndForm => hidden_forms -= 1,
+                    _ => (),
+                }
+                continue;
+            }
             let matrix = viewport.forward.concat(state.ctm);
             let clip = Clip {
                 bounds: bounds.clone(),
@@ -117,6 +159,11 @@ impl DisplayList {
             match &task.operation {
                 Operation::Save | Operation::BeginForm { .. } => stack.push(mask.clone()),
                 Operation::Restore | Operation::EndForm => mask = stack.pop().ok_or(InvalidPath)?,
+                Operation::Fill(..) | Operation::Stroke(_) | Operation::Image { .. }
+                    if prepared.is_some() && !state.visible =>
+                {
+                    continue;
+                }
                 Operation::Fill(path, rule) => {
                     surface.draw_clipped(
                         path,
@@ -158,7 +205,14 @@ impl DisplayList {
                     next.draw_clipped(path, Paint::Fill(*rule), matrix, clip, [255; 4], cancel)?;
                     mask = Some(Rc::new(next));
                 }
-                Operation::Text { .. } | Operation::Image { .. } | Operation::Marked { .. } => (),
+                Operation::Image { reference, .. } => {
+                    if let Some(page) = prepared {
+                        page.image(*reference)
+                            .ok_or(InvalidPath)?
+                            .draw(surface, matrix, clip, cancel)?;
+                    }
+                }
+                Operation::Text { .. } | Operation::Marked { .. } => (),
             }
         }
         cancel.check().map_err(|_| Cancelled)

@@ -184,7 +184,7 @@ impl Surface {
                 bounds: clip,
                 mask: None,
             },
-            rgba,
+            |_| rgba,
             &cancel,
         )
     }
@@ -228,7 +228,26 @@ impl Surface {
             Paint::Fill(rule) => rule,
             Paint::Stroke { .. } | Paint::Hairline { .. } => FillRule::NonZero,
         };
-        self.scan(&edges, rule, clip, rgba, cancel)
+        self.scan(&edges, rule, clip, |_| rgba, cancel)
+    }
+
+    /// Sample at global pixel centers, with the same edge rules as a solid fill.
+    pub(crate) fn draw_sampled(
+        &mut self,
+        commands: &[PathCommand],
+        transform: Affine,
+        clip: Clip<'_>,
+        sample: impl Fn(Point) -> [u8; 4],
+        cancel: &Cancellation,
+    ) -> Result<(), Error> {
+        let rule = FillRule::NonZero;
+        let edges = path::edges(
+            commands.iter().copied(),
+            Paint::Fill(rule),
+            transform,
+            cancel,
+        )?;
+        self.scan(&edges, rule, clip, sample, cancel)
     }
 
     fn scan(
@@ -239,7 +258,7 @@ impl Surface {
             bounds: [xs, ys],
             mask,
         }: Clip<'_>,
-        rgba: [u8; 4],
+        color: impl Fn(Point) -> [u8; 4],
         cancel: &Cancellation,
     ) -> Result<(), Error> {
         check(cancel)?;
@@ -250,7 +269,7 @@ impl Surface {
         let [ox, oy] = self.origin;
         let left = xs.start.max(ox);
         let right = xs.end.min(ox.saturating_add(self.layout.width));
-        if edges.is_empty() || left >= right || rgba[3] == 0 {
+        if edges.is_empty() || left >= right {
             return Ok(());
         }
         let mut top = i64::MAX;
@@ -299,13 +318,19 @@ impl Surface {
                     FillRule::NonZero => winding != 0,
                 };
                 if inside {
-                    let mut i = (row - oy) as usize * width + (start - row_start) / channels;
+                    let col = (start - row_start) / channels;
+                    let mut i = (row - oy) as usize * width + col;
+                    let mut x = f64::from(ox) + col as f64 + 0.5;
                     for block in self.bytes[start..end].chunks_mut(4096 * channels) {
                         check(cancel)?;
                         for pixel in block.chunks_exact_mut(channels) {
                             if mask.is_none_or(|m| m[i] != 0) {
-                                over(pixel, rgba);
+                                let rgba = color([x, f64::from(row) + 0.5]);
+                                if rgba[3] != 0 {
+                                    over(pixel, rgba);
+                                }
                             }
+                            x += 1.;
                             i += 1;
                         }
                     }
