@@ -135,13 +135,85 @@ pub struct Task {
     pub operation: Operation,
 }
 
+/// Conservative axis-aligned bounding box in a task's local coordinate space.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Aabb {
+    pub min_x: f64,
+    pub min_y: f64,
+    pub max_x: f64,
+    pub max_y: f64,
+}
+
 #[derive(Debug)]
-pub struct DisplayList(Vec<Task>);
+pub struct DisplayList {
+    pub(super) tasks: Vec<Task>,
+    pub(super) bounds: Vec<Option<Aabb>>,
+}
 
 impl DisplayList {
-    pub fn tasks(&self) -> &[Task] {
-        &self.0
+    pub(super) fn new(tasks: Vec<Task>) -> Self {
+        let bounds = tasks.iter().map(task_bounds).collect();
+        Self { tasks, bounds }
     }
+
+    pub fn tasks(&self) -> &[Task] {
+        &self.tasks
+    }
+}
+
+pub(super) fn task_bounds(task: &Task) -> Option<Aabb> {
+    match &task.operation {
+        Operation::Fill(commands, _)
+        | Operation::Stroke(commands)
+        | Operation::Clip(commands, _) => path_aabb(commands),
+        _ => None,
+    }
+}
+
+/// Compute a conservative AABB from all control points of `commands`.
+/// Quadratic and cubic Bezier curves stay inside their control-point convex hull.
+/// Returns `None` if path validation would fail or any coordinate is non-finite.
+fn path_aabb(commands: &[PathCommand]) -> Option<Aabb> {
+    if commands.len() > MAX_COMMANDS {
+        return None;
+    }
+    let Some(&PathCommand::MoveTo([x0, y0])) = commands.first() else {
+        return None;
+    };
+    if !x0.is_finite() || !y0.is_finite() {
+        return None;
+    }
+    let mut min_x = x0;
+    let mut min_y = y0;
+    let mut max_x = x0;
+    let mut max_y = y0;
+    let mut include = |[x, y]: Point| -> bool {
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+        true
+    };
+    for &cmd in &commands[1..] {
+        let ok = match cmd {
+            PathCommand::MoveTo(p) | PathCommand::LineTo(p) => include(p),
+            PathCommand::QuadTo(b, p) => include(b) && include(p),
+            PathCommand::CubicTo(b, c, p) => include(b) && include(c) && include(p),
+            PathCommand::Close => true,
+        };
+        if !ok {
+            return None;
+        }
+    }
+    Some(Aabb {
+        min_x,
+        min_y,
+        max_x,
+        max_y,
+    })
 }
 
 impl Bootstrap<'_> {
@@ -153,7 +225,7 @@ impl Bootstrap<'_> {
         charge(&mut interpreter.resource_bytes, page.resources.len())?;
         interpreter.run(&streams, State::new(page))?;
         cancel.check()?;
-        Ok(DisplayList(interpreter.tasks))
+        Ok(DisplayList::new(interpreter.tasks))
     }
 }
 

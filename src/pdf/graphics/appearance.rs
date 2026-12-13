@@ -24,8 +24,9 @@ impl Bootstrap<'_> {
         cancel.check()?;
         let mut interpreter = Interpreter::new(self, page.reference, cancel);
         charge(&mut interpreter.resource_bytes, page.resources.len())?;
-        let overlay_start = list.0.len();
-        interpreter.tasks = list.0;
+        let overlay_start = list.tasks.len();
+        let mut bounds = list.bounds;
+        interpreter.tasks = list.tasks;
         let state = State::new(page);
         let mut highlights = Vec::new();
         for note in self.page_annotations(page.reference, cancel)? {
@@ -51,8 +52,9 @@ impl Bootstrap<'_> {
         let tasks = std::mem::take(&mut interpreter.tasks);
         let images = interpreter.images(&tasks)?;
         cancel.check()?;
+        bounds.extend(tasks[overlay_start..].iter().map(task_bounds));
         Ok(PreparedPage {
-            list: DisplayList(tasks),
+            list: DisplayList { tasks, bounds },
             overlay_start,
             images,
             highlights,
