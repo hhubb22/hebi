@@ -171,3 +171,44 @@ fn inflate(data: &[u8], size: u64, cancel: &Cancellation) -> Result<Vec<u8>> {
         }
     }
 }
+
+pub(crate) fn is_valid_relative_path(path: &str) -> bool {
+    !path.contains('\\') && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_relative_path;
+
+    #[test]
+    fn validates_relative_epub_paths() {
+        for valid in [
+            "content.opf",
+            "EPUB/content_001.xhtml",
+            "first%20.opf",
+            "a/.hidden/file..xhtml",
+        ] {
+            assert!(is_valid_relative_path(valid), "{valid}");
+        }
+
+        for invalid in [
+            "",
+            "\\",
+            "a\\b.opf",
+            "/",
+            "/a.opf",
+            "a/",
+            "a//b.opf",
+            ".",
+            "./a.opf",
+            "a/.",
+            "a/./b.opf",
+            "..",
+            "../a.opf",
+            "a/..",
+            "a/../b.opf",
+        ] {
+            assert!(!is_valid_relative_path(invalid), "{invalid}");
+        }
+    }
+}
