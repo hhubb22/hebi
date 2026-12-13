@@ -6,6 +6,8 @@ mod display;
 pub mod fixture;
 #[path = "eink_replay/meter.rs"]
 mod meter;
+#[path = "support/session.rs"]
+mod session_support;
 
 use display::{Display, Quad, SIZE, Step, TILE, Tiled, tile_bytes};
 use hebi::{
@@ -25,7 +27,6 @@ use hebi::{
         },
     },
     raster::{Format, Layout, Surface},
-    session::{Event, Notice, Outcome, Session},
     source::{Cancellation, MemorySource},
 };
 use meter::{cpu, decode};
@@ -47,18 +48,7 @@ fn epub<const G: bool>(mut d: Display<G>, input: Vec<u8>, n: usize, rtl: bool) {
     let source = MemorySource::new(input);
     let container = decode(|| Container::open(&source, Default::default(), c).unwrap());
     let book = decode(|| Publication::open(&container, c).unwrap());
-    let mut session = Session::default();
-    let probe = session.step(Event::Open { source: 1 }).effect.unwrap();
-    let root = session
-        .step(Event::Complete(probe.id, Outcome::Public))
-        .effect
-        .unwrap();
-    assert_eq!(
-        session
-            .step(Event::Complete(root.id, Outcome::RootReady))
-            .notice,
-        Some(Notice::Ready)
-    );
+    let session = session_support::public_session();
     let a = Access::Public(&session);
     let opts = Options {
         size: SIZE,

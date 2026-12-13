@@ -1,3 +1,6 @@
+#[path = "support/session.rs"]
+mod session_support;
+
 use hebi::{
     epub::{
         Container,
@@ -9,7 +12,6 @@ use hebi::{
         publication::{Layout, OccurrenceId, Progression, Publication, Spread},
     },
     raster::{self, Format, Surface},
-    session::{Event, Notice, Outcome, Session},
     source::{Cancellation, MemorySource},
 };
 
@@ -410,18 +412,7 @@ fn w3c(name: &str, expected: usize, inspect: impl Fn(&Chapter)) {
     let source = MemorySource::from_file(dir.join(format!("{name}.epub")), 64 << 20, &c).unwrap();
     let book = Container::open(&source, Default::default(), &c).unwrap();
     let publication = Publication::open(&book, &c).unwrap();
-    let mut session = Session::default();
-    let probe = session.step(Event::Open { source: 1 }).effect.unwrap();
-    let root = session
-        .step(Event::Complete(probe.id, Outcome::Public))
-        .effect
-        .unwrap();
-    assert_eq!(
-        session
-            .step(Event::Complete(root.id, Outcome::RootReady))
-            .notice,
-        Some(Notice::Ready)
-    );
+    let session = session_support::public_session();
     let access = Access::Public(&session);
     let mut view = publication.static_view(access).unwrap();
     assert_eq!(publication.reading_order().count(), expected);
