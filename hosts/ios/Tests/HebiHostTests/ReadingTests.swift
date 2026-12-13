@@ -44,8 +44,10 @@ final class ReadingTests: XCTestCase {
     func open(_ name: String, clock: SessionClock? = nil, expires: UInt64 = .max) async throws -> ReadingView {
         let file = try fixture(name)
         let window = try XCTUnwrap(UIApplication.shared.delegate?.window ?? nil)
+        // A hard-coded top edge can put the reader under the status bar on newer phones.
+        let top = max(60, window.safeAreaLayoutGuide.layoutFrame.minY)
         let book = try await ReadingView.open(file: file, directory: directory,
-            frame: CGRect(x: 0, y: 60, width: 320, height: 480), clock: clock, expires: expires)
+            frame: CGRect(x: 0, y: top, width: 320, height: 480), clock: clock, expires: expires)
         window.addSubview(book.view)
         try await book.show(index: book.index)
         XCTAssertFalse(book.view.isHidden)

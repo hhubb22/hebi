@@ -2,12 +2,35 @@ import UIKit
 import XCTest
 @testable import HebiHost
 
-// Use screenshot ink, not writing-mode, to distinguish upright and rotated glyphs.
-func measureInk(_ image: UIImage, _ rect: [Double], _ viewport: Double) throws -> [[Int]] {
+// Find the CSS reference square in the actual snapshot. The safe area and the
+// content viewport can have different origins even at the same pixel scale.
+func sampleBox(_ image: UIImage, _ rect: [Double], _ viewport: Double, _ mark: [Double]) throws -> CGRect {
     let bitmap = try XCTUnwrap(image.cgImage)
     let scale = Double(bitmap.width) / viewport
-    let crop = CGRect(x: rect[0] * scale, y: rect[1] * scale, width: rect[2] * scale, height: rect[3] * scale)
-    let glyph = try XCTUnwrap(bitmap.cropping(to: crop.integral))
+    let corner = try XCTUnwrap(bitmap.cropping(to: CGRect(x: 0, y: 0, width: 128, height: 128)))
+    let w = corner.width, h = corner.height
+    var pixels = [UInt8](repeating: 0, count: 4 * w * h)
+    try pixels.withUnsafeMutableBytes { raw in
+        let ctx = try XCTUnwrap(CGContext(data: raw.baseAddress, width: w, height: h,
+                                         bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.draw(corner, in: CGRect(x: 0, y: 0, width: w, height: h))
+    }
+    let dots = (0..<(w*h)).filter { i in
+        pixels[4*i] > 200 && pixels[4*i+1] < 100 && pixels[4*i+2] > 200
+    }
+    XCTAssertEqual(Double(dots.count), 16 * scale * scale, accuracy: 8 * scale)
+    let first = try XCTUnwrap(dots.first)
+    let x = Double(first % w) + (rect[0] - mark[0]) * scale
+    let y = Double(first / w) + (rect[1] - mark[1]) * scale
+    let crop = CGRect(x: x, y: y, width: rect[2] * scale, height: rect[3] * scale).integral
+    XCTAssertTrue(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height).contains(crop))
+    return crop
+}
+
+// Use screenshot ink, not writing-mode, to distinguish upright and rotated glyphs.
+func measureInk(_ image: UIImage, _ crop: CGRect) throws -> [[Int]] {
+    let glyph = try XCTUnwrap(image.cgImage?.cropping(to: crop))
     let w = glyph.width, h = glyph.height
     var pixels = [UInt8](repeating: 255, count: w * h)
     try pixels.withUnsafeMutableBytes { raw in

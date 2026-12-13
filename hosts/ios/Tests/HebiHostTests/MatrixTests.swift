@@ -194,18 +194,22 @@ extension ReadingTests {
             row["operation"] = ["pages": pages]
         } else {
             row["screen"] = ["columns": try await flow("p:nth-of-type(2)")]
-            var ink = [[[Int]]]()
+            var ink = [[[Int]]](), boxes = [[CGFloat]]()
             for (index, target) in req.points.enumerated() {
                 XCTAssertEqual(target["occurrence"] as? Int, book.index)
                 let value = try await probe(book, source, "ink", target) as? Record
                 let rect = try XCTUnwrap(value?["rect"] as? [Double])
                 let viewport = try XCTUnwrap(value?["viewport"] as? [Double])
+                let mark = try XCTUnwrap(value?["mark"] as? [Double])
                 let image = try await matrixImage(book)
                 let file = out.appendingPathComponent("ink-\(index).png")
                 try XCTUnwrap(image.pngData()).write(to: file)
-                ink.append(try measureInk(image, rect, viewport[0]))
+                let box = try sampleBox(image, rect, viewport[0], mark)
+                boxes.append([box.minX, box.minY, box.width, box.height])
+                ink.append(try measureInk(image, box))
             }
             row["ink"] = ink
+            row["pixelBoxes"] = boxes
         }
     }
 

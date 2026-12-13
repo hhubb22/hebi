@@ -71,9 +71,18 @@ function probe(action, arg) {
     // UIKit draws native selection handles even with a transparent ::selection.
     // Sample a clean page before selecting or saving any of its ranges.
     map.reveal(r);
+    // Register the CSS origin in the screenshot, outside the sampled text.
+    let mark = document.getElementById("matrix-origin");
+    if (!mark) {
+      mark = document.createElementNS(document.documentElement.namespaceURI, "div");
+      mark.id = "matrix-origin";
+      mark.style.cssText = "position:fixed;left:8px;top:8px;width:4px;height:4px;background:#f0f;z-index:999;pointer-events:none";
+      document.body.append(mark);
+    }
     return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
       const { x, y, width, height } = r.getBoundingClientRect();
-      resolve({ rect: [x, y, width, height], viewport: [innerWidth, innerHeight] });
+      const ref = mark.getBoundingClientRect();
+      resolve({ rect: [x, y, width, height], viewport: [innerWidth, innerHeight], mark: [ref.x, ref.y] });
     })));
   }
   s.addRange(r);
