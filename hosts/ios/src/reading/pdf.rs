@@ -1,6 +1,6 @@
 use super::{Hits, Invalid, Result, failed};
 use hebi::{
-    locator::{Anchor, PdfPoint},
+    locator::Anchor,
     pdf::{
         Bootstrap, Page,
         graphics::{
@@ -8,7 +8,6 @@ use hebi::{
             glyphs::{Extraction, TextLayer},
         },
     },
-    raster::{Format, Layout, Surface},
     source::Cancellation,
 };
 
@@ -56,54 +55,30 @@ pub struct PageSurface {
 
 pub(super) fn render(
     pdf: &Bootstrap<'_>,
-    mut page: Page,
+    page: Page,
     layout: PageLayout,
     cancel: &Cancellation,
 ) -> Result<(PageSurface, Hits)> {
-    if !matches!(layout.rotation, 0 | 90 | 180 | 270)
-        || ![layout.width, layout.height, layout.dpr, layout.zoom]
-            .iter()
-            .all(|n| n.is_finite() && *n > 0.)
-    {
-        return Err(Invalid);
-    }
-    page.rotation = (page.rotation + layout.rotation) % 360;
-    let natural = Viewport::new(&page, 1., 1.).map_err(failed)?.size();
-    let scale = layout.zoom * (layout.width / natural[0]).min(layout.height / natural[1]);
-    let [w, h] = natural.map(|n| n * scale);
-    let dpr = layout
-        .dpr
-        .min((8_000_000. / (w * h)).sqrt())
-        .min(8192. / w.max(h));
-    let viewport = Viewport::new(&page, scale, dpr).map_err(failed)?;
-    let [width, height] = viewport.size().map(|n| n.ceil() as u32);
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 8 << 20 {
-        return Err(Invalid);
-    }
+    let fitted = Viewport::fit(
+        &page,
+        [layout.width, layout.height],
+        layout.zoom,
+        layout.rotation,
+        layout.dpr,
+    )
+    .map_err(|e| match e {
+        hebi::pdf::Error::Invalid | hebi::pdf::Error::Limit => Invalid,
+        other => failed(other),
+    })?;
+    let viewport = fitted.viewport;
+    let [width, height] = fitted.size;
     let (list, text) = pdf
         .glyphs(&page, Extraction::Allowed, cancel)
         .map_err(failed)?;
     let prepared = pdf.prepare_page(&page, list, cancel).map_err(failed)?;
-    let stride = width as usize * 4;
-    let mut rgba = Vec::with_capacity(stride * height as usize);
-    let mut tiles = 0;
-    for y in (0..height).step_by(256) {
-        let tile = Layout {
-            width,
-            height: (height - y).min(256),
-            stride,
-            format: Format::Rgba8,
-        };
-        let bytes = vec![255; tile.byte_len().map_err(failed)?];
-        let mut surface = Surface::new(tile, bytes.into())
-            .map_err(failed)?
-            .with_origin([0, y]);
-        prepared
-            .render(&mut surface, &viewport, cancel)
-            .map_err(failed)?;
-        rgba.extend_from_slice(surface.bytes());
-        tiles += 1;
-    }
+    let (rgba, tiles) = prepared
+        .render_rgba8(&viewport, fitted.size, 256, cancel)
+        .map_err(failed)?;
     let glyphs = text
         .glyphs()
         .iter()
@@ -121,29 +96,22 @@ pub(super) fn render(
                 .collect(),
         })
         .collect();
+    let xref = pdf
+        .latest_revision()
+        .ok_or_else(|| failed("missing revision"))?;
     let surface = PageSurface {
         page: page.reference.0,
         header: pdf.header().0,
-        physical_xref: pdf.physical(pdf.revisions()[0]).map_err(failed)?.0,
+        physical_xref: pdf.physical(xref).map_err(failed)?.0,
         glyphs,
         width,
         height,
-        stride: stride as u32,
-        dpr,
+        stride: width * 4,
+        dpr: fitted.dpr,
         tiles,
         rgba,
     };
-    let position = Anchor::Pdf {
-        start: PdfPoint {
-            page: page.reference,
-            destination: None,
-            quads: vec![],
-            structure: None,
-            mcid: None,
-            glyph: None,
-        },
-        end: None,
-    };
+    let position = Anchor::pdf_page(page.reference);
     Ok((
         surface,
         Hits {

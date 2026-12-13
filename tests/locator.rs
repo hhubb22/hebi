@@ -308,3 +308,32 @@ fn a_quote_cannot_collapse_a_range_to_a_point() {
         Resolution::Missing
     );
 }
+
+#[test]
+fn pdf_page_constructors_populate_default_page_anchor() {
+    let point = PdfPoint::page((7, 2));
+    assert_eq!(
+        point,
+        PdfPoint {
+            page: (7, 2),
+            destination: None,
+            quads: Vec::new(),
+            structure: None,
+            mcid: None,
+            glyph: None,
+        }
+    );
+    let anchor = Anchor::pdf_page((7, 2));
+    assert_eq!(
+        anchor,
+        Anchor::Pdf {
+            start: point,
+            end: None,
+        }
+    );
+    roundtrip(&Locator {
+        identity: identity("v1"),
+        anchor,
+        context: None,
+    });
+}

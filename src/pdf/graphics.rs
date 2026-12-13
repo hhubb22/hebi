@@ -9,7 +9,7 @@ mod render;
 pub use appearance::PreparedPage;
 pub use content::MarkedContent;
 pub use image::Image;
-pub use render::Viewport;
+pub use render::{FittedViewport, Viewport};
 
 use super::pages::{Object, real};
 use super::{Bootstrap, Budget, Cancellation, Cursor, Error, ObjectRef, Page, Result, Stream};

@@ -1,6 +1,6 @@
 //! One-page protected preview. Keep the decoded tile on the executor until
 //! the host requests presentation. No public journal or text layer is opened.
-use super::{Command, Result, error, pdf::paint};
+use super::{Command, Result, error};
 use crate::{receive, reply};
 use hebi::{
     access::{AccessError, Destination, Grant, Operation, Policy, Provider},
@@ -76,16 +76,19 @@ pub async fn protected(bytes: Vec<u8>) -> Result<()> {
                 .map_err(error)?
                 .page(0, &cancel)
                 .map_err(error)?;
-            let viewport = Viewport::new(&page, 1., 1.).map_err(error)?;
-            let [width, height] = viewport.size().map(|n| n.ceil() as u32);
-            if width.max(height) > 8192 || u64::from(width) * u64::from(height) > 8 << 20 {
-                return Err("pixel limit".into());
-            }
+            let (viewport, [width, height]) =
+                Viewport::bounded(&page, 1., 1., Viewport::MAX_EDGE, Viewport::MAX_PIXELS)
+                    .map_err(|e| match e {
+                        hebi::pdf::Error::Limit => "pixel limit".into(),
+                        other => error(other),
+                    })?;
             let (list, _) = pdf
                 .glyphs(&page, Extraction::Denied, &cancel)
                 .map_err(error)?;
             let prepared = pdf.prepare_page(&page, list, &cancel).map_err(error)?;
-            let pixels = paint(&prepared, &viewport, width, height, 256, &cancel)?;
+            let (pixels, _) = prepared
+                .render_rgba8(&viewport, [width, height], 256, &cancel)
+                .map_err(error)?;
             let title = if can_index {
                 pdf.document_info(&cancel)
                     .map_err(error)?
