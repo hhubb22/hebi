@@ -17,12 +17,59 @@ function exchange(endpoint, data, transfers = []) {
 }
 
 const scope = { instance: 1, snapshot: 12, grant: 3, occurrence: 2, resource: "chapter" };
+const openingText = "Opening 🐍 a document with some words before the target anchor.";
+const quoteText = "A quoted passage with a secondary anchor for multi-block reflow.";
 const chapter = {
-  path: "/body/p[1]/text()[1]",
-  text: "Opening 🐍 a document with some words before the target anchor.",
+  title: "Sample Chapter",
+  titlePath: "/body/h1[1]/text()[1]",
+  blocks: [
+    {
+      tag: "p",
+      children: [{ text: openingText, path: "/body/p[1]/text()[1]" }],
+    },
+    {
+      tag: "section",
+      children: [
+        { tag: "h2", children: [{ text: "Semantic Blocks", path: "/body/section[1]/h2[1]/text()[1]" }] },
+        {
+          tag: "p",
+          children: [
+            { text: "Contains ", path: "/body/section[1]/p[1]/text()[1]" },
+            { tag: "em", children: [{ text: "emphasized", path: "/body/section[1]/p[1]/em[1]/text()[1]" }] },
+            { text: ", ", path: "/body/section[1]/p[1]/text()[2]" },
+            { tag: "strong", children: [{ text: "strong", path: "/body/section[1]/p[1]/strong[1]/text()[1]" }] },
+            { text: ", and ", path: "/body/section[1]/p[1]/text()[3]" },
+            { tag: "code", children: [{ text: "inline code", path: "/body/section[1]/p[1]/code[1]/text()[1]" }] },
+            { text: ".", path: "/body/section[1]/p[1]/text()[4]" },
+          ],
+        },
+        {
+          tag: "blockquote",
+          children: [
+            { tag: "p", children: [{ text: quoteText, path: "/body/section[1]/blockquote[1]/p[1]/text()[1]" }] },
+          ],
+        },
+        {
+          tag: "ul",
+          children: [
+            { tag: "li", children: [{ text: "First list item", path: "/body/section[1]/ul[1]/li[1]/text()[1]" }] },
+            { tag: "li", children: [{ text: "Second list item", path: "/body/section[1]/ul[1]/li[2]/text()[1]" }] },
+          ],
+        },
+      ],
+    },
+  ],
 };
-const start = chapter.text.indexOf("target");
-const anchor = { path: chapter.path, start, end: start + 6, occurrence: 2, resource: "chapter" };
+const start = openingText.indexOf("target");
+const anchor = { path: "/body/p[1]/text()[1]", start, end: start + 6, occurrence: 2, resource: "chapter" };
+const quoteStart = quoteText.indexOf("anchor");
+const quoteAnchor = {
+  path: "/body/section[1]/blockquote[1]/p[1]/text()[1]",
+  start: quoteStart,
+  end: quoteStart + 6,
+  occurrence: 2,
+  resource: "chapter",
+};
 
 const DEFAULT_FRAME_TITLE = "Publication reader";
 
@@ -36,10 +83,12 @@ class Reader {
     frame.sandbox = "allow-scripts";
     frame.title = DEFAULT_FRAME_TITLE;
     frame.width = 760;
-    frame.height = 240;
+    frame.height = 360;
     frame.srcdoc = await (await fetch("/reader.html")).text();
     const loaded = new Promise(resolve => frame.onload = resolve);
-    document.body.append(frame);
+    const main = document.querySelector("main");
+    check(main, "missing main landmark");
+    main.append(frame);
     await loaded;
     // The sandbox has an opaque origin. Transfer the private endpoint only
     // to the exact iframe we created. No window-level resource API exists.
@@ -64,7 +113,7 @@ class Reader {
     const req = await this.request({ type: "open", scope: candidate, resource });
     if (req.type !== "read" || !this.accepts(this.channel.port1, req.scope) ||
         req.id !== scope.resource) return null;
-    const mounted = await this.request({ type: "content", path: content.path, text: content.text });
+    const mounted = await this.request({ type: "content", ...content });
     this.frame.title = this.frameTitle(content?.title);
     return mounted;
   }
@@ -97,24 +146,59 @@ async function verifyBridge() {
     "old grant accepted");
   check(view.frame.title === DEFAULT_FRAME_TITLE, "old grant changed frame title");
   const titled = await view.open(scope, scope.resource, { ...chapter, title: "  Chapter 1  " });
-  check(titled?.isolated && titled.origin === "null", "sandbox isolation failed");
+  check(titled?.isolated && titled.origin === "null" && titled.rejected === 0,
+    "sandbox isolation failed");
   check(view.frame.title === `${DEFAULT_FRAME_TITLE}: Chapter 1`, "chapter frame title not updated");
   check(!await view.open({ ...scope, grant: 2 }, scope.resource, { ...chapter, title: "Stale" }),
     "old grant accepted");
   check(view.frame.title === `${DEFAULT_FRAME_TITLE}: Chapter 1`,
     "rejected open overwrote frame title");
   const blank = await view.open(scope, scope.resource, { ...chapter, title: "   " });
-  check(blank?.isolated && blank.origin === "null", "sandbox isolation failed");
+  check(blank?.isolated && blank.origin === "null" && blank.rejected === 0,
+    "sandbox isolation failed");
   check(view.frame.title === DEFAULT_FRAME_TITLE, "blank title did not fall back");
-  const mounted = await view.open(scope, scope.resource);
-  check(mounted?.isolated && mounted.origin === "null", "sandbox isolation failed");
+  const untitled = await view.open(scope, scope.resource, { ...chapter, title: undefined });
+  check(untitled?.isolated && untitled.origin === "null" && untitled.rejected === 0,
+    "sandbox isolation failed");
   check(view.frame.title === DEFAULT_FRAME_TITLE, "missing title did not fall back");
+  const untrusted = await view.open(scope, scope.resource, {
+    title: "Untrusted Sample",
+    blocks: [
+      { tag: "script", text: "window.__xss = true", attrs: { src: "https://example.invalid/x.js" } },
+      { tag: "img", attrs: { src: "x", onerror: "window.__xss = true" } },
+      { tag: "div", children: [{ text: "Downgraded text", path: "/body/p[2]/text()[1]" }] },
+    ],
+  });
+  check(untrusted?.isolated && untrusted.origin === "null" && untrusted.rejected === 3,
+    "disallowed tags were not rejected or downgraded");
+  check(view.frame.title === `${DEFAULT_FRAME_TITLE}: Untrusted Sample`,
+    "untrusted chapter frame title not updated");
+  const downgraded = await view.measure(760, {
+    path: "/body/p[2]/text()[1]",
+    start: 0,
+    end: 10,
+    occurrence: 2,
+    resource: "chapter",
+  });
+  check(view.current(port, downgraded) && downgraded.text === "Downgraded",
+    "downgraded text node was not indexed safely");
+  const mounted = await view.open(scope, scope.resource);
+  check(mounted?.isolated && mounted.origin === "null" && mounted.rejected === 0,
+    "sandbox isolation failed");
+  check(view.frame.title === `${DEFAULT_FRAME_TITLE}: ${chapter.title}`,
+    "sample chapter frame title not updated");
   check((await view.measure(760, { ...anchor, occurrence: 1 })).type === "invalid",
     "wrong spine occurrence");
   const wide = await view.measure(760);
   check(view.current(port, wide), "missing initial geometry");
+  const wideQuote = await view.measure(760, quoteAnchor);
+  check(view.current(port, wideQuote) && wideQuote.text === "anchor" &&
+    wideQuote.rects[0][1] > wide.rects[0][1], "multi-block quote geometry failed");
   const narrow = await view.measure(160);
   check(view.current(port, narrow) && !view.current(port, wide), "stale layout accepted");
+  const narrowQuote = await view.measure(160, quoteAnchor);
+  check(view.current(port, narrowQuote) && narrowQuote.text === "anchor" &&
+    narrowQuote.rects[0][1] > wideQuote.rects[0][1], "secondary block did not reflow");
   for (const reply of [wide, narrow]) {
     check(reply.text === "target" && reply.rects.length === 1 &&
       reply.rects[0][2] > 0 && reply.rects[0][3] > 0, "invalid DOM range");

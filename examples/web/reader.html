@@ -1,28 +1,163 @@
 <!doctype html>
+<html lang="en">
+<head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
-<style>body { margin: 0; font: 16px/24px monospace; }</style>
-<article></article>
+<title>Chapter Content</title>
+<style>
+  body { margin: 0; font: 16px/24px monospace; }
+  h1, h2, h3, h4, h5, h6, p, blockquote, ul, ol { margin: 0; }
+  h1 { font-size: 20px; line-height: 28px; }
+  h2, h3, h4, h5, h6 { font-size: 16px; line-height: 24px; }
+  blockquote { padding-left: 16px; }
+  ul, ol { padding-left: 24px; }
+</style>
+</head>
+<body>
+<main><article></article></main>
 <script>
-// Only this trusted adapter runs. Publication text is never parsed as markup.
+// Only this trusted adapter runs. Publication content is never parsed as HTML.
+const ALLOWED_TAGS = new Set([
+  "h1", "h2", "h3", "h4", "h5", "h6",
+  "p", "blockquote", "ul", "ol", "li",
+  "section", "aside", "em", "strong", "code",
+]);
+const MAX_DEPTH = 32;
+
 addEventListener("message", event => {
   if (event.source !== parent || event.ports.length !== 1) return;
   const port = event.ports[0];
   const article = document.querySelector("article");
   const nodes = new Map();
   let scope;
+
+  function registerText(text, explicitPath, parentPath, textIndex) {
+    const node = document.createTextNode(text);
+    const path = typeof explicitPath === "string" && explicitPath.length > 0
+      ? explicitPath
+      : `${parentPath}/text()[${textIndex}]`;
+    nodes.set(path, node);
+    return node;
+  }
+
+  function collectPlainText(spec, depth, parentPath, state) {
+    const out = [];
+    if (!spec || typeof spec !== "object" || depth > MAX_DEPTH) return out;
+    if (typeof spec.text === "string") {
+      state.textCount += 1;
+      out.push(registerText(spec.text, spec.path, parentPath, state.textCount));
+    }
+    if (Array.isArray(spec.children)) {
+      for (const child of spec.children) {
+        out.push(...collectPlainText(child, depth + 1, parentPath, state));
+      }
+    }
+    return out;
+  }
+
+  function appendChildSpec(parentEl, spec, depth, parentPath, counts, state) {
+    if (!spec || typeof spec !== "object") return;
+    if (depth > MAX_DEPTH) {
+      state.rejected += 1;
+      return;
+    }
+
+    // Text leaf node.
+    if (spec.tag === undefined && typeof spec.text === "string") {
+      if (parentEl === article) {
+        const index = (counts.get("p") || 0) + 1;
+        counts.set("p", index);
+        const pPath = `${parentPath}/p[${index}]`;
+        const p = document.createElement("p");
+        p.append(registerText(spec.text, spec.path, pPath, 1));
+        parentEl.append(p);
+      } else {
+        state.textCount += 1;
+        parentEl.append(registerText(spec.text, spec.path, parentPath, state.textCount));
+      }
+      return;
+    }
+
+    if (typeof spec.tag !== "string") {
+      state.rejected += 1;
+      return;
+    }
+
+    const tag = spec.tag.toLowerCase();
+    if (!ALLOWED_TAGS.has(tag)) {
+      state.rejected += 1;
+      // Downgrade disallowed tags to safe plain text without attributes or markup.
+      if (parentEl === article) {
+        const fallbackState = { textCount: 0, rejected: 0 };
+        const nextIndex = (counts.get("p") || 0) + 1;
+        const pPath = `${parentPath}/p[${nextIndex}]`;
+        const textNodes = collectPlainText(spec, depth + 1, pPath, fallbackState);
+        if (textNodes.length > 0) {
+          counts.set("p", nextIndex);
+          const p = document.createElement("p");
+          p.append(...textNodes);
+          parentEl.append(p);
+        }
+      } else {
+        const textNodes = collectPlainText(spec, depth + 1, parentPath, state);
+        if (textNodes.length > 0) parentEl.append(...textNodes);
+      }
+      return;
+    }
+
+    const index = (counts.get(tag) || 0) + 1;
+    counts.set(tag, index);
+    const elPath = `${parentPath}/${tag}[${index}]`;
+    const el = document.createElement(tag);
+    const childCounts = new Map();
+    const childState = { textCount: 0, rejected: 0 };
+
+    if (Array.isArray(spec.children)) {
+      for (const child of spec.children) {
+        appendChildSpec(el, child, depth + 1, elPath, childCounts, childState);
+      }
+    } else if (typeof spec.text === "string") {
+      el.append(registerText(spec.text, spec.path, elPath, 1));
+    }
+
+    state.rejected += childState.rejected;
+    parentEl.append(el);
+  }
+
+  function renderContent(data) {
+    nodes.clear();
+    article.replaceChildren();
+    const rootPath = "/body";
+    const rootCounts = new Map();
+    const rootState = { textCount: 0, rejected: 0 };
+
+    if (typeof data.title === "string" && data.title.length > 0) {
+      rootCounts.set("h1", 1);
+      const h1 = document.createElement("h1");
+      h1.append(registerText(data.title, data.titlePath, `${rootPath}/h1[1]`, 1));
+      article.append(h1);
+    }
+
+    if (Array.isArray(data.blocks)) {
+      for (const block of data.blocks) {
+        appendChildSpec(article, block, 1, rootPath, rootCounts, rootState);
+      }
+    } else if (typeof data.text === "string") {
+      appendChildSpec(article, { tag: "p", text: data.text, path: data.path }, 1, rootPath, rootCounts, rootState);
+    }
+
+    return rootState.rejected;
+  }
+
   port.onmessage = async ({ data }) => {
     if (data.type === "open") {
       scope = data.scope;
       port.postMessage({ type: "read", scope, id: data.resource });
     } else if (data.type === "content") {
-      const node = document.createTextNode(data.text);
-      article.replaceChildren(node);
-      nodes.clear();
-      nodes.set(data.path, node);
+      const rejected = renderContent(data);
       let isolated = false;
       try { void parent.document; } catch (e) { isolated = e.name === "SecurityError"; }
-      port.postMessage({ type: "mounted", isolated, origin: self.origin });
+      port.postMessage({ type: "mounted", isolated, origin: self.origin, rejected });
     } else if (data.type === "measure") {
       const { path, start, end, occurrence, resource } = data.anchor;
       const node = nodes.get(path);
@@ -53,3 +188,5 @@ addEventListener("message", event => {
   };
 }, { once: true });
 </script>
+</body>
+</html>

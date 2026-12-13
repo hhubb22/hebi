@@ -6,7 +6,7 @@ import { once } from "node:events";
 
 const { chromium } = createRequire(import.meta.url)("../../target/web-test/node_modules/playwright-core");
 const assets = new Map([
-  ["/", ["text/html", '<!doctype html><meta charset="utf-8"><body><script type="module" src="/probe.js"></script>']],
+  ["/", ["text/html", '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Hebi Web Reader</title></head><body><main><h1>Hebi Web Reader</h1></main><script type="module" src="/probe.js"></script></body></html>']],
   ["/reader.html", ["text/html", readFileSync("examples/web/reader.html")]],
   ["/probe.js", ["text/javascript", readFileSync("examples/web/probe.js")]],
   ["/worker.js", ["text/javascript", readFileSync("examples/web/worker.js")]],
