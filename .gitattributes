@@ -1,1 +1,3 @@
 tests/fixtures/**/*.pdf binary
+tests/fixtures/**/*.gray binary
+hosts/desktop/ocr/*.sh text eol=lf

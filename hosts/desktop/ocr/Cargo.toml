@@ -1,0 +1,14 @@
+[package]
+name = "hebi-desktop-ocr"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+futures-channel = "0.3"
+hebi = { path = "../../.." }
+rustix = { version = "1", features = ["pipe", "event"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+futures-executor = "0.3"
