@@ -269,6 +269,43 @@ static partial class Probe {
         File.Delete(path);
     }
 
+    static async Task LinkNavigationControl(string dir, string original) {
+        string sample = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head>" +
+            "<link rel=\"stylesheet\" href=\"hebi-resource:1-0\"/></head><body>" +
+            "<img src=\"hebi-resource:1-1\"/><a data-hebi-link=\"0\" href=\"#hebi-link-0\">Go</a></body></html>";
+        string mapped = Utf8.GetString(Window.MapUrls(Utf8.GetBytes(sample), "application/xhtml+xml"));
+        Require(mapped.Contains("href=\"./hebi-resource:1-0\"") &&
+            mapped.Contains("src=\"./hebi-resource:1-1\"") &&
+            mapped.Contains("href=\"#hebi-link-0\"") &&
+            !mapped.Contains("href=\"./#hebi-link-0\""), "MapUrls must preserve #hebi-link-<idx>");
+
+        string path = Path.Combine(dir, "link-control.epub");
+        File.Copy(original, path);
+        using (var zip = ZipFile.Open(path, ZipArchiveMode.Update)) {
+            var entry = zip.GetEntry("EPUB/content_001.xhtml");
+            string text;
+            using (var reader = new StreamReader(entry.Open())) text = reader.ReadToEnd();
+            entry.Delete();
+            using (var writer = new StreamWriter(zip.CreateEntry("EPUB/content_001.xhtml").Open()))
+                writer.Write(text.Replace("</body>", "<p><a href=\"content_002.xhtml\">Jump</a></p></body>"));
+        }
+        using (var w = new Window(false)) {
+            await w.Open(path, Path.Combine(dir, "sidecars"));
+            Require(!w.Web.CoreWebView2.Settings.IsScriptEnabled, "IsScriptEnabled must stay false");
+            Require(w.Index == 0 && w.Page.chapter.links != null && w.Page.chapter.links.Length == 1 &&
+                w.Page.chapter.links[0].index == 1, "resolved link metadata");
+            string href = await w.Script("document.querySelector('a[data-hebi-link=\"0\"]')?.getAttribute('href')");
+            Require(href == "\"#hebi-link-0\"", "inert fragment href");
+            Task previous = w.Last;
+            await w.Script("document.querySelector('a[data-hebi-link=\"0\"]').click()");
+            for (int i = 0; i < 100 && (w.Last == previous || w.Index != 1); i++) await Task.Delay(25);
+            if (w.Last != previous) await w.Last;
+            Require(w.Index == 1 && !w.Web.CoreWebView2.Settings.IsScriptEnabled, "NavigationStarting link navigation");
+            Console.WriteLine("PASS link control: MapUrls preserved fragment href and navigated to chapter 1");
+        }
+        File.Delete(path);
+    }
+
     static async Task Check(string epub, string pdf) {
         string dir = Directory.CreateDirectory(Path.Combine(Base, "check-" + Guid.NewGuid().ToString("N"))).FullName;
         string store = Directory.CreateDirectory(Path.Combine(dir, "sidecars")).FullName;
@@ -285,6 +322,7 @@ static partial class Probe {
         await Epub(dir, rtl, fixedBook);
         await Pdf(dir, offset, twoPages);
         await ImageControl(dir, fixedBook);
+        await LinkNavigationControl(dir, rtl);
         Require(inputs.Select(Digest).SequenceEqual(hashes), "input changed");
     }
 

@@ -347,8 +347,18 @@ impl Book<'_> {
                         json!({"type":asset.media_type,"start":start,"end":bytes.len()}),
                     );
                 }
+                let links: Vec<_> = chapter
+                    .links
+                    .iter()
+                    .map(|link| {
+                        publication
+                            .reading_order()
+                            .position(|item| item.id == link.occurrence)
+                            .map(|index| json!({"index":index,"fragment":link.fragment}))
+                    })
+                    .collect();
                 let body = json!({"occurrence":chapter.occurrence.0,"resource":chapter.path,
-                        "xhtml":chapter.xhtml,"texts":texts,"assets":assets,"focus":focus,
+                        "xhtml":chapter.xhtml,"texts":texts,"links":links,"assets":assets,"focus":focus,
                         "imageOnly":image_only,"fallback":fallback,
                         "viewport":chapter.viewport,"slot":chapter.slot.map(|s|format!("{s:?}")),
                         "spread":format!("{:?}",chapter.spread),

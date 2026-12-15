@@ -719,7 +719,8 @@ fn mixed_book() -> MemorySource {
                 <style>p { direction: rtl; background:url(https://outside); }</style></head>
                 <body onload="run()"><p id="s1">A<script>run()</script>B &#x1F603; &amp; C</p>
                 <a href="#s%31">local</a><a href="./chapter.xhtml#s1">ordinary</a><a href="other.xhtml">more</a>
-                <a href="javascript:run()" ping="https://outside">blocked</a><iframe srcdoc="run()"/>
+                <a href="javascript:run()" ping="https://outside">blocked</a><a href="https://outside/page">external</a>
+                <a href="missing.xhtml">unresolved</a><iframe srcdoc="run()"/>
                 <img src="img.png" onerror="run()" srcset="https://outside"/><img src="undeclared.png"/>
                 <img src="%2e%2e/../img.png"/><img src="file:///outside"/><img src="fake.png"/>
                 <span style="-epub-writing-mode: vertical-rl; background: image-set('https://outside');">D</span>
@@ -773,6 +774,28 @@ fn static_chapter_rewrites_only_declared_local_resources_and_inert_links() {
     assert_eq!(chapter.texts[1].path, [3, 0, 2]);
     assert_eq!(chapter.texts[1].text, "B 😃 & C");
     let dom = roxmltree::Document::parse(&chapter.xhtml).unwrap();
+    let anchors: Vec<_> = dom
+        .descendants()
+        .filter(|n| n.has_tag_name("a"))
+        .map(|a| {
+            (
+                a.text().unwrap_or_default(),
+                a.attribute("data-hebi-link"),
+                a.attribute("href"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        anchors,
+        [
+            ("local", Some("0"), Some("#hebi-link-0")),
+            ("ordinary", Some("1"), Some("#hebi-link-1")),
+            ("more", Some("2"), Some("#hebi-link-2")),
+            ("blocked", None, None),
+            ("external", None, None),
+            ("unresolved", None, None),
+        ]
+    );
     let link = dom.descendants().find(|n| n.has_tag_name("link")).unwrap();
     let css = view
         .resource(access, id, link.attribute("href").unwrap())

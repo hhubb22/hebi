@@ -63,10 +63,23 @@ static partial class Probe {
         public Dictionary<string,string> revision { get; set; }
     }
 
+    sealed class ChapterLink {
+        public int index { get; set; }
+        public string fragment { get; set; }
+    }
+
+    sealed class ChapterData {
+        public int occurrence { get; set; }
+        public string resource { get; set; }
+        public object[] texts { get; set; }
+        public ChapterLink[] links { get; set; }
+        public object focus { get; set; }
+    }
+
     sealed class Frame {
         public ulong frame { get; set; }
         public Dictionary<string,string> assets { get; set; }
-        public object chapter { get; set; }
+        public ChapterData chapter { get; set; }
         public int width { get; set; }
         public int height { get; set; }
         public int rows { get; set; }

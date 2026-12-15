@@ -24,6 +24,7 @@ public final class ReadingView: NSObject, WKNavigationDelegate {
     private var loading = false
     private var navigation: CheckedContinuation<Void, Error>?
     private var chapterURL: URL?
+    private var chapterLinks: [ChapterLink] = []
     private var scheme: ChapterScheme?
     private(set) var token: UInt64?
     private(set) var page: PageSurface?
@@ -32,6 +33,7 @@ public final class ReadingView: NSObject, WKNavigationDelegate {
     public private(set) var closed = false
     public private(set) var index: Int
     public private(set) var marks: [BookSelection] = []
+    public private(set) var lastStatus: String?
     public let info: BookInfo
     public let view: UIView
 
@@ -115,6 +117,7 @@ public final class ReadingView: NSObject, WKNavigationDelegate {
         view.isHidden = true
         token = nil
         chapterURL = nil
+        chapterLinks = []
         navigation?.resume(throwing: URLError(.cancelled))
         navigation = nil
         webView?.navigationDelegate = nil
@@ -147,7 +150,7 @@ public final class ReadingView: NSObject, WKNavigationDelegate {
         try await show(index: index + (left == info.rtl ? 1 : -1))
     }
 
-    public func show(index: Int, fontSize: Double = 18, zoom: Double = 1, rotation: UInt16 = 0) async throws {
+    public func show(index: Int, fragment: String? = nil, fontSize: Double = 18, zoom: Double = 1, rotation: UInt16 = 0) async throws {
         guard active, !loading, let window = view.window, info.toc.indices.contains(index) else {
             throw ReadingError.Stale
         }
@@ -159,7 +162,9 @@ public final class ReadingView: NSObject, WKNavigationDelegate {
         clear()
         let layout = PageLayout(width: view.bounds.width, height: view.bounds.height, zoom: zoom,
                                 rotation: rotation, dpr: window.screen.scale)
-        let frame = try await worker.readBook { [session] in try session.render(index: UInt32(index), layout: layout) }
+        let frame = try await worker.readBook { [session] in
+            try session.render(index: UInt32(index), layout: layout, fragment: fragment)
+        }
         let lease = frame.lease
         defer { worker.async { [session] in _ = session.releaseFrame(lease: lease) } }
         guard active, view.window === window else { throw ReadingError.Stale }
@@ -192,21 +197,31 @@ public final class ReadingView: NSObject, WKNavigationDelegate {
         view.addSubview(web)
         guard let url = URL(string: chapter.url) else { throw URLError(.badURL) }
         chapterURL = url
+        chapterLinks = chapter.links
         try await withCheckedThrowingContinuation { continuation in
             navigation = continuation
             if web.load(URLRequest(url: url)) == nil { finish(web, .failure(URLError(.badURL))) }
         }
         guard current(lease), web.url == url else { throw ReadingError.Stale }
         let texts: [[String: Any]] = chapter.texts.map { ["path": $0.path, "text": $0.text] }
+        let focus: Any = chapter.focus.map { ["path": $0.path, "offset": $0.offset] } ?? NSNull()
         // The mapper is bundled host code. The publication only supplies data.
         _ = try await web.callAsyncJavaScript(chapter.mapper + """
 
             window.hebi = new CfiMap(document.documentElement, { occurrence, resource, texts });
             window.endpoint = (point, bias) => ({ occurrence, resource, bias, unit: 'Utf16CodeUnit',
                                                  node_path: point.path, offset: point.offset });
+            const style = document.createElementNS(document.documentElement.namespaceURI, 'style');
+            style.textContent = 'a[data-hebi-link]:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }';
+            document.head.append(style);
             document.body.style.fontSize = size + 'px';
             document.body.getBoundingClientRect();
             await document.fonts.ready;
+            if (focus) {
+                const range = window.hebi.project(window.endpoint(focus, 'After'));
+                if (!range) throw Error('unmapped chapter focus');
+                window.hebi.reveal(range);
+            }
             if (!texts.some(t => t.text.trim())) {
                 const images = Array.from(document.images);
                 const decoded = await Promise.allSettled(images.map(img => img.decode()));
@@ -223,7 +238,7 @@ public final class ReadingView: NSObject, WKNavigationDelegate {
             }
             return true;
             """, arguments: ["occurrence": chapter.occurrence, "resource": chapter.resource,
-                             "texts": texts, "size": fontSize], in: nil, contentWorld: .defaultClient)
+                             "texts": texts, "size": fontSize, "focus": focus], in: nil, contentWorld: .defaultClient)
     }
 
     private func present(_ page: PageSurface, _ lease: UInt64) throws {
@@ -269,9 +284,36 @@ public final class ReadingView: NSObject, WKNavigationDelegate {
     }
 
     public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard active, webView === self.webView, let chapterURL, action.request.url == chapterURL,
+        guard active, webView === self.webView, let chapterURL, let requestURL = action.request.url,
               action.targetFrame?.isMainFrame == true else { return .cancel }
-        return .allow
+        if requestURL == chapterURL {
+            return .allow
+        }
+        if action.navigationType == .linkActivated,
+           var components = URLComponents(url: requestURL, resolvingAgainstBaseURL: false),
+           let fragment = components.fragment,
+           fragment.hasPrefix("hebi-link-") {
+            components.fragment = nil
+            if components.url == chapterURL {
+                let suffix = fragment.dropFirst("hebi-link-".count)
+                if let idx = Int(suffix), chapterLinks.indices.contains(idx),
+                   let targetIndex = chapterLinks[idx].index {
+                    let targetFragment = chapterLinks[idx].fragment
+                    Task { @MainActor [weak self] in
+                        guard let self, self.active else { return }
+                        do {
+                            try await self.show(index: Int(targetIndex), fragment: targetFragment)
+                        } catch {
+                            self.lastStatus = "Unavailable link"
+                        }
+                    }
+                } else {
+                    lastStatus = "Unavailable link"
+                }
+            }
+            return .cancel
+        }
+        return .cancel
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

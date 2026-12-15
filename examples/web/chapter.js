@@ -71,10 +71,24 @@ addEventListener("message", async ({ source, ports, data }) => {
   style.textContent += `
     ::selection { background: #c9dfd2; }
     ::highlight(hebi) { background: #ffe190; color: #27291e; }
+    a[data-hebi-link]:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
   `;
   document.head.append(style);
   // An authored body rule such as 1em outranks the default :where(body).
   if (!chapter.fixed && !chapter.imageOnly) document.body.style.fontSize = font + "px";
+  document.addEventListener("click", event => {
+    const link = event.target instanceof Element ? event.target.closest("a[data-hebi-link]") : null;
+    if (!link) return;
+    event.preventDefault();
+    const raw = link.getAttribute("data-hebi-link");
+    if (!/^\d+$/.test(raw)) return;
+    const target = chapter.links?.[Number(raw)];
+    if (!target || !Number.isSafeInteger(target.index)) {
+      port.postMessage({ type: "navigate", index: null, fragment: null });
+      return;
+    }
+    port.postMessage({ type: "navigate", index: target.index, fragment: target.fragment ?? null });
+  });
   document.addEventListener("selectionchange", () => {
     if (chapter.fallback || chapter.imageOnly) return;
     const selection = getSelection();

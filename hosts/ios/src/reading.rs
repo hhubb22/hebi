@@ -86,12 +86,20 @@ pub struct TextRun {
     pub text: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ChapterLink {
+    pub index: Option<u32>,
+    pub fragment: Option<String>,
+}
+
 #[derive(uniffi::Record)]
 pub struct ChapterMount {
     pub url: String,
     pub resource: String,
     pub occurrence: u32,
     pub texts: Vec<TextRun>,
+    pub links: Vec<ChapterLink>,
+    pub focus: Option<Endpoint>,
     pub mapper: String,
 }
 
@@ -287,7 +295,12 @@ impl Book<'_> {
         Index::new(book, chapter, &Cancellation::default()).map_err(failed)
     }
 
-    fn render(&mut self, index: usize, layout: PageLayout) -> Result<BookFrame> {
+    fn render(
+        &mut self,
+        index: usize,
+        layout: PageLayout,
+        fragment: Option<String>,
+    ) -> Result<BookFrame> {
         if self.held.is_some() || index >= self.info.toc.len() {
             return Err(Invalid);
         }
@@ -317,9 +330,47 @@ impl Book<'_> {
                 };
                 let (_, input) = self.chapter.as_ref().ok_or(Stale)?;
                 let chapter = self.reader.chapter(self.view, input, now).ok_or(Stale)?;
-                let position = book
-                    .reading_start(chapter, job.cancellation())
-                    .map_err(failed)?;
+                let (position, focus) = match fragment.as_deref().filter(|s| !s.is_empty()) {
+                    Some(id) => {
+                        if chapter.texts.iter().any(|t| !t.text.trim().is_empty()) {
+                            let cfi =
+                                Index::new(book, chapter, job.cancellation()).map_err(failed)?;
+                            let start = cfi.fragment_point(id).ok_or(Invalid)?;
+                            let anchor = cfi.anchor(&start, None).ok_or(Invalid)?;
+                            (
+                                anchor,
+                                Some(Endpoint {
+                                    path: start.node_path,
+                                    offset: start.offset,
+                                }),
+                            )
+                        } else if chapter.fragments.contains_key(id) {
+                            (
+                                book.reading_start(chapter, job.cancellation())
+                                    .map_err(failed)?,
+                                None,
+                            )
+                        } else {
+                            return Err(Invalid);
+                        }
+                    }
+                    None => (
+                        book.reading_start(chapter, job.cancellation())
+                            .map_err(failed)?,
+                        None,
+                    ),
+                };
+                let links = chapter
+                    .links
+                    .iter()
+                    .map(|link| ChapterLink {
+                        index: book
+                            .reading_order()
+                            .position(|item| item.id == link.occurrence)
+                            .map(|i| i as u32),
+                        fragment: link.fragment.clone(),
+                    })
+                    .collect();
                 let mount = ChapterMount {
                     url: format!("hebi-reader://book/{token}/chapter.xhtml"),
                     resource: chapter.path.clone(),
@@ -332,6 +383,8 @@ impl Book<'_> {
                             text: t.text.clone(),
                         })
                         .collect(),
+                    links,
+                    focus,
                     mapper: include_str!("../../../examples/web/cfi-map.js").into(),
                 };
                 Ok((
@@ -712,8 +765,14 @@ impl ReadingSession {
         })
     }
 
-    pub fn render(&self, index: u32, layout: PageLayout) -> Result<BookFrame> {
-        self.call(move |book| book.render(index as usize, layout))
+    #[uniffi::method(default(fragment = None))]
+    pub fn render(
+        &self,
+        index: u32,
+        layout: PageLayout,
+        fragment: Option<String>,
+    ) -> Result<BookFrame> {
+        self.call(move |book| book.render(index as usize, layout, fragment))
     }
 
     pub fn resource(&self, token: u64, url: String) -> Option<WebAsset> {

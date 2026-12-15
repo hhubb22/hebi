@@ -344,4 +344,142 @@ final class ReadingTests: XCTestCase {
             XCTAssertEqual(try session.usage(), SessionUsage(handles: 0, leases: 0, reserved: 0))
         }
     }
+
+    private func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xffff_ffff
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (0 &- (crc & 1)))
+            }
+        }
+        return ~crc
+    }
+
+    private func storedZip(_ entries: [(String, Data)]) -> Data {
+        var out = Data()
+        var central = Data()
+        func append16(_ target: inout Data, _ value: UInt16) {
+            var v = value.littleEndian
+            withUnsafeBytes(of: &v) { target.append(contentsOf: $0) }
+        }
+        func append32(_ target: inout Data, _ value: UInt32) {
+            var v = value.littleEndian
+            withUnsafeBytes(of: &v) { target.append(contentsOf: $0) }
+        }
+        for (name, data) in entries {
+            let nameData = Data(name.utf8)
+            let offset = UInt32(out.count)
+            let crc = crc32(data)
+            let len = UInt32(data.count)
+            let nlen = UInt16(nameData.count)
+            append32(&out, 0x0403_4b50)
+            append16(&out, 20)
+            append16(&out, 0)
+            append16(&out, 0)
+            append32(&out, 0)
+            append32(&out, crc)
+            append32(&out, len)
+            append32(&out, len)
+            append16(&out, nlen)
+            append16(&out, 0)
+            out.append(nameData)
+            out.append(data)
+
+            append32(&central, 0x0201_4b50)
+            append16(&central, 20)
+            append16(&central, 20)
+            append16(&central, 0)
+            append16(&central, 0)
+            append32(&central, 0)
+            append32(&central, crc)
+            append32(&central, len)
+            append32(&central, len)
+            append16(&central, nlen)
+            append16(&central, 0)
+            append16(&central, 0)
+            append16(&central, 0)
+            append16(&central, 0)
+            append32(&central, 0)
+            append32(&central, offset)
+            central.append(nameData)
+        }
+        let cdOffset = UInt32(out.count)
+        let cdSize = UInt32(central.count)
+        let count = UInt16(entries.count)
+        out.append(central)
+        append32(&out, 0x0605_4b50)
+        append16(&out, 0)
+        append16(&out, 0)
+        append16(&out, count)
+        append16(&out, count)
+        append32(&out, cdSize)
+        append32(&out, cdOffset)
+        append16(&out, 0)
+        return out
+    }
+
+    @MainActor
+    func testInternalLinkNavigation() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("links.epub")
+        let epub = storedZip([
+            ("mimetype", Data("application/epub+zip".utf8)),
+            ("META-INF/container.xml", Data("""
+                <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>
+                <rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/>
+                </rootfiles></container>
+                """.utf8)),
+            ("EPUB/package.opf", Data("""
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                <metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">Links</dc:title></metadata>
+                <manifest>
+                  <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                  <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>
+                </manifest>
+                <spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>
+                """.utf8)),
+            ("EPUB/nav.xhtml", Data("""
+                <html xmlns="http://www.w3.org/1999/xhtml" xmlns:e="http://www.idpf.org/2007/ops">
+                <body><nav e:type="toc"><ol><li><a href="c1.xhtml">One</a></li><li><a href="c2.xhtml">Two</a></li></ol></nav></body></html>
+                """.utf8)),
+            ("EPUB/c1.xhtml", Data("""
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><title>One</title></head><body>
+                <p><a href="c2.xhtml#target">Jump</a></p></body></html>
+                """.utf8)),
+            ("EPUB/c2.xhtml", Data("""
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Two</title></head><body>
+                <p style="margin-bottom: 1200px">Intro</p><p id="target">Destination</p></body></html>
+                """.utf8)),
+        ])
+        try epub.write(to: file)
+        let window = try XCTUnwrap(UIApplication.shared.delegate?.window ?? nil)
+        let top = max(60, window.safeAreaLayoutGuide.layoutFrame.minY)
+        let book = try await ReadingView.open(file: file, directory: directory.appendingPathComponent("store"),
+                                              frame: CGRect(x: 0, y: top, width: 320, height: 480))
+        defer { book.close() }
+        window.addSubview(book.view)
+        try await book.show(index: 0)
+        let web0 = try XCTUnwrap(book.webView)
+        XCTAssertFalse(web0.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        let href = try await web0.callAsyncJavaScript(
+            "return document.querySelector('a[data-hebi-link=\"0\"]')?.getAttribute('href');",
+            arguments: [:], in: nil, contentWorld: .defaultClient) as? String
+        XCTAssertEqual(href, "#hebi-link-0")
+        _ = try await web0.callAsyncJavaScript(
+            "document.querySelector('a[data-hebi-link=\"0\"]').click(); return true;",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
+        for _ in 0..<200 where book.index != 1 {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(book.index, 1)
+        let web1 = try XCTUnwrap(book.webView)
+        XCTAssertFalse(web1.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        let scrolled = try await web1.callAsyncJavaScript(
+            "return window.scrollY > 0 && document.getElementById('target')?.textContent === 'Destination';",
+            arguments: [:], in: nil, contentWorld: .defaultClient) as? Bool
+        XCTAssertEqual(scrolled, true)
+        try await drain(book)
+    }
 }
