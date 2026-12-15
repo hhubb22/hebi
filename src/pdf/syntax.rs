@@ -213,6 +213,9 @@ impl<'a> Dict<'a> {
     pub fn get(&self, k: &[u8]) -> Option<&'a [u8]> {
         self.0.get(k).copied()
     }
+    pub fn values(&self) -> impl Iterator<Item = &'a [u8]> + '_ {
+        self.0.values().copied()
+    }
     pub fn optional(&self, k: &[u8]) -> Result<Option<u64>> {
         self.get(k)
             .map(|v| {

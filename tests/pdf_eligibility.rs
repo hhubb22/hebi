@@ -15,19 +15,23 @@ use hebi::{
 use sha2::{Digest, Sha256};
 use std::{cell::Cell, ops::Range};
 
-fn sample(extra: &str) -> String {
-    let source = pdf::document(&[
-        &format!("<</Type/Catalog/Pages 2 0 R{extra}>>"),
-        "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 80 100]/Resources<<>>>>",
-        "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
-        "<</Length 17>>\nstream\n10 20 30 40 re f\nendstream",
-    ]);
+fn doc(objects: &[&str]) -> String {
+    let source = pdf::document(objects);
     String::from_utf8(
         source
             .read(0..source.size(), &Cancellation::default())
             .unwrap(),
     )
     .unwrap()
+}
+
+fn sample(extra: &str) -> String {
+    doc(&[
+        &format!("<</Type/Catalog/Pages 2 0 R{extra}>>"),
+        "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 80 100]/Resources<<>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+        "<</Length 17>>\nstream\n10 20 30 40 re f\nendstream",
+    ])
 }
 
 fn early(data: &str) -> String {
@@ -476,6 +480,58 @@ fn readable_inputs_can_still_be_ineligible_even_with_host_permission() {
         (
             "signature_object",
             sample("/ByteRange[0 2 4 5]"),
+            Err(Denied::Signature),
+        ),
+        (
+            "inline_annots_signature",
+            doc(&[
+                "<</Type/Catalog/Pages 2 0 R>>",
+                "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 80 100]/Resources<<>>>>",
+                "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Annots[<< /Type /Annot /Subtype /Widget /FT /Sig /V << /Type /Sig /ByteRange [0 1 2 3] >> >>]>>",
+                "<</Length 17>>\nstream\n10 20 30 40 re f\nendstream",
+            ]),
+            Err(Denied::Signature),
+        ),
+        (
+            "indirect_array_signature",
+            doc(&[
+                "<</Type/Catalog/Pages 2 0 R>>",
+                "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 80 100]/Resources<<>>>>",
+                "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Annots 5 0 R>>",
+                "<</Length 17>>\nstream\n10 20 30 40 re f\nendstream",
+                "[<< /Type /Annot /Subtype /Widget /FT /Sig /V << /Type /Sig /ByteRange [0 1 2 3] >> >>]",
+            ]),
+            Err(Denied::Signature),
+        ),
+        (
+            "stream_dict_signature",
+            doc(&[
+                "<</Type/Catalog/Pages 2 0 R>>",
+                "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 80 100]/Resources<<>>>>",
+                "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+                "<</Length 17/Type/Sig/ByteRange[0 1 2 3]>>\nstream\n10 20 30 40 re f\nendstream",
+            ]),
+            Err(Denied::Signature),
+        ),
+        ("catalog_dss", sample("/DSS<<>>"), Err(Denied::Signature)),
+        (
+            "hex_escaped_ft_sig",
+            doc(&[
+                "<</Type/Catalog/Pages 2 0 R>>",
+                "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 80 100]/Resources<<>>>>",
+                "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Annots[<< /Type /Annot /Subtype /Widget /FT /#53ig >>]>>",
+                "<</Length 17>>\nstream\n10 20 30 40 re f\nendstream",
+            ]),
+            Err(Denied::Signature),
+        ),
+        (
+            "hex_escaped_type_doc_timestamp",
+            doc(&[
+                "<</Type/Catalog/Pages 2 0 R>>",
+                "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 80 100]/Resources<<>>>>",
+                "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+                "<</Length 17/Nested<</Type/#44ocTimeStamp>>>>\nstream\n10 20 30 40 re f\nendstream",
+            ]),
             Err(Denied::Signature),
         ),
         (
