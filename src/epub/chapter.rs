@@ -508,7 +508,11 @@ impl<'a> Build<'a> {
             let css = super::text::stylesheet(bytes, size + self.remaining as usize, self.cancel)?;
             self.charge(css.len().saturating_sub(size) as u64)?;
             bytes = self.sheet(&item.path, &css)?.into_bytes();
-        } else if !binary_signature(mime, &bytes) || (alias && !valid_alias(mime, &bytes)) {
+        } else if !binary_signature(mime, &bytes)
+            || (alias && !valid_alias(mime, &bytes))
+            || (mime.starts_with("image/")
+                && !bitmap::dimensions(mime, &bytes).is_some_and(|(w, h)| w > 0 && h > 0))
+        {
             return Err(Error::Unavailable(Missing::Encoding));
         }
         if self.assets.len() >= 256 {

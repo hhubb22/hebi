@@ -119,10 +119,15 @@ impl Build<'_> {
         } else {
             self.emit(root, "html", &mut chapter, &mut Vec::new())?;
         }
-        bitmap::check(
-            &self.assets,
-            chapter.texts.iter().all(|t| t.text.trim().is_empty()),
-        )?;
+        if chapter.texts.iter().all(|t| t.text.trim().is_empty())
+            && self
+                .missing
+                .values()
+                .any(|(kind, why)| matches!((kind, why), (Kind::Image, Missing::Encoding)))
+        {
+            return Err(Error::Unavailable(Missing::Encoding));
+        }
+        bitmap::check(&self.assets)?;
         chapter.assets = std::mem::take(&mut self.assets);
         Ok(chapter)
     }
@@ -178,10 +183,16 @@ impl Build<'_> {
         let svg = node.tag_name().namespace() == Some(svg::SVG);
         if svg {
             let cover = svg::cover(node)?;
-            resolve(&chapter.path, cover.href)?;
+            let path = resolve(&chapter.path, cover.href)?;
             let url = self
                 .asset(&chapter.path, cover.href, Kind::Image)?
-                .ok_or(Error::Unavailable(Missing::Member))?;
+                .ok_or_else(|| {
+                    Error::Unavailable(
+                        self.missing
+                            .remove(&path)
+                            .map_or(Missing::Member, |(_, why)| why),
+                    )
+                })?;
             let (w, h) = cover.size;
             attribute(out, "src", &url);
             let width = if chapter.layout == Layout::PrePaginated {

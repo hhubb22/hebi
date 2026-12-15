@@ -729,7 +729,10 @@ fn mixed_book() -> MemorySource {
                 @media print {p {width: 50em} div {display: none}}
                 p {font-family:'A B'; /* safe */ margin: 1em; background-image: url(../img.png);}
                 div {background:url(//outside);background-image:u\72l(https://outside);width:expression(run());}"#),
-            ("EPUB/img.png", b"\x89PNG\r\n\x1a\n"),
+            (
+                "EPUB/img.png",
+                b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\x90\0\0\x02\x58",
+            ),
             ("EPUB/fake.png", b"<svg><script>run()</script></svg>"),
             ("EPUB/undeclared.png", b"undeclared"),
             ("EPUB/fonts/a b.otf", b"OTTO"),

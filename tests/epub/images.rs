@@ -196,3 +196,68 @@ fn inline_cover_keeps_real_text_indices() {
     assert_eq!(index.text(), "BeforeAfter");
     assert!(index.parse("epubcfi(/6/2!/4/4/1:0)").is_some());
 }
+
+#[test]
+fn text_chapter_rejects_oversized_jpeg_after_many_com_segments_and_omits_unreadable_headers() {
+    let mut huge_jpeg = Vec::from(&b"\xff\xd8"[..]);
+    for _ in 0..1025 {
+        huge_jpeg.extend_from_slice(b"\xff\xfe\x00\x02");
+    }
+    huge_jpeg.extend_from_slice(b"\xff\xc0\x00\x0b\x08\x4e\x20\x4e\x20\x01\x01\x11\x00\xff\xd9");
+
+    let oversized = chapter_book(
+        r#"<item id="x" href="chapter.xhtml" media-type="application/xhtml+xml" fallback="safe"/>
+        <item id="safe" href="safe.xhtml" media-type="application/xhtml+xml"/>
+        <item id="huge" href="huge.jpg" media-type="image/jpeg"/>"#,
+        r#"<itemref idref="x"/>"#,
+        &[
+            (
+                CHAPTER,
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><p>x</p><img src="huge.jpg"/></body></html>"#,
+            ),
+            ("EPUB/huge.jpg", &huge_jpeg),
+            (
+                "EPUB/safe.xhtml",
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head/><body>Fallback</body></html>"#,
+            ),
+        ],
+    );
+    let c = Cancellation::default();
+    let book = Container::open(&oversized, Limits::default(), &c).unwrap();
+    let p = Publication::open(&book, &c).unwrap();
+    let session = public_session();
+    let access = Access::Public(&session);
+    let mut view = p.static_view(access).unwrap();
+    assert_eq!(
+        view.mount(access, OccurrenceId(0), &c).unwrap_err(),
+        ChapterError::Epub(Error::LimitExceeded)
+    );
+
+    let truncated_in_text = sample(
+        r#"<p>x</p><img src="img.png"/>"#,
+        b"\x89PNG\r\n\x1a\n",
+        false,
+        false,
+    );
+    let book = Container::open(&truncated_in_text, Limits::default(), &c).unwrap();
+    let p = Publication::open(&book, &c).unwrap();
+    let mut view = p.static_view(access).unwrap();
+    let id = view.mount(access, OccurrenceId(0), &c).unwrap();
+    let chapter = view.chapter(access, id).unwrap();
+    assert!(chapter.assets.is_empty());
+    assert_eq!(chapter.missing["EPUB/img.png"], Missing::Encoding);
+
+    let truncated_image_only = sample(
+        r#"<img src="img.png"/>"#,
+        b"\x89PNG\r\n\x1a\n",
+        false,
+        false,
+    );
+    let book = Container::open(&truncated_image_only, Limits::default(), &c).unwrap();
+    let p = Publication::open(&book, &c).unwrap();
+    let mut view = p.static_view(access).unwrap();
+    assert_eq!(
+        view.mount(access, OccurrenceId(0), &c).unwrap_err(),
+        ChapterError::Unavailable(Missing::Encoding)
+    );
+}
