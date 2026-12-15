@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn jpeg(mut bytes: &[u8]) -> Option<(u32, u32)> {
     bytes = bytes.strip_prefix(b"\xff\xd8")?;
-    for _ in 0..1024 {
+    loop {
         bytes = bytes.strip_prefix(&[0xff])?;
         while bytes.first() == Some(&0xff) {
             bytes = &bytes[1..];
@@ -25,13 +25,11 @@ pub(super) fn jpeg(mut bytes: &[u8]) -> Option<(u32, u32)> {
         }
         bytes = tail;
     }
-    None
 }
 
-fn dimensions(asset: &Asset) -> Option<(u32, u32)> {
-    let b = &asset.bytes;
+pub(super) fn dimensions(media_type: &str, b: &[u8]) -> Option<(u32, u32)> {
     let word = |at| Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?) as u32);
-    match asset.media_type.as_str() {
+    match media_type {
         "image/png" if b.get(8..16)? == b"\0\0\0\rIHDR" => Some((
             u32::from_be_bytes(b.get(16..20)?.try_into().ok()?),
             u32::from_be_bytes(b.get(20..24)?.try_into().ok()?),
@@ -56,21 +54,20 @@ fn dimensions(asset: &Asset) -> Option<(u32, u32)> {
     }
 }
 
-pub(super) fn check(assets: &BTreeMap<String, Asset>, required: bool) -> Result<()> {
+pub(super) fn check(assets: &BTreeMap<String, Asset>) -> Result<()> {
     let mut pixels = 0;
     for asset in assets
         .values()
         .filter(|a| a.media_type.starts_with("image/"))
     {
-        match dimensions(asset) {
+        match dimensions(&asset.media_type, &asset.bytes) {
             Some((w, h)) if w > 0 && h > 0 => {
                 if w > 16384 || h > 16384 || w * h > (16 << 20) - pixels {
                     return Err(EpubError::LimitExceeded.into());
                 }
                 pixels += w * h;
             }
-            _ if required => return Err(Error::Unavailable(Missing::Encoding)),
-            _ => (),
+            _ => return Err(Error::Unavailable(Missing::Encoding)),
         }
     }
     Ok(())
