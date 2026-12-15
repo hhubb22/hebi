@@ -43,6 +43,109 @@ fn attribute(out: &mut String, name: &str, value: &str) {
     out.push('"');
 }
 
+fn is_static_role(token: &str) -> bool {
+    matches!(
+        token,
+        // WAI-ARIA landmark roles
+        "banner"
+            | "complementary"
+            | "contentinfo"
+            | "main"
+            | "navigation"
+            | "region"
+            | "search"
+            // WAI-ARIA document-structure roles
+            | "article"
+            | "blockquote"
+            | "caption"
+            | "code"
+            | "definition"
+            | "deletion"
+            | "directory"
+            | "document"
+            | "emphasis"
+            | "feed"
+            | "figure"
+            | "generic"
+            | "group"
+            | "heading"
+            | "img"
+            | "insertion"
+            | "list"
+            | "listitem"
+            | "mark"
+            | "math"
+            | "none"
+            | "note"
+            | "paragraph"
+            | "presentation"
+            | "separator"
+            | "strong"
+            | "subscript"
+            | "superscript"
+            | "term"
+            | "time"
+            // WAI-ARIA static table roles
+            | "table"
+            | "rowgroup"
+            | "row"
+            | "columnheader"
+            | "rowheader"
+            | "cell"
+            // Graphics-ARIA roles
+            | "graphics-document"
+            | "graphics-object"
+            | "graphics-symbol"
+            // DPUB-ARIA roles
+            | "doc-abstract"
+            | "doc-acknowledgments"
+            | "doc-afterword"
+            | "doc-appendix"
+            | "doc-backlink"
+            | "doc-biblioentry"
+            | "doc-bibliography"
+            | "doc-biblioref"
+            | "doc-chapter"
+            | "doc-colophon"
+            | "doc-conclusion"
+            | "doc-cover"
+            | "doc-credit"
+            | "doc-credits"
+            | "doc-dedication"
+            | "doc-endnote"
+            | "doc-endnotes"
+            | "doc-epigraph"
+            | "doc-epilogue"
+            | "doc-errata"
+            | "doc-example"
+            | "doc-footnote"
+            | "doc-foreword"
+            | "doc-glossary"
+            | "doc-glossref"
+            | "doc-index"
+            | "doc-introduction"
+            | "doc-noteref"
+            | "doc-notice"
+            | "doc-pagebreak"
+            | "doc-pagefooter"
+            | "doc-pageheader"
+            | "doc-pagelist"
+            | "doc-part"
+            | "doc-preface"
+            | "doc-prologue"
+            | "doc-pullquote"
+            | "doc-qna"
+            | "doc-subtitle"
+            | "doc-tip"
+            | "doc-toc"
+    )
+}
+
+fn valid_role(value: &str) -> bool {
+    let mut tokens = value.split_whitespace().peekable();
+    tokens.peek().is_some() && tokens.all(is_static_role)
+}
+
 // Regenerate markup from a positive list. Neither foreign namespaces nor
 // unknown attributes (including xml:base, events and URL lists) pass through.
 fn body_tag(name: &str) -> Option<&str> {
@@ -182,8 +285,25 @@ impl Build<'_> {
             let url = self
                 .asset(&chapter.path, cover.href, Kind::Image)?
                 .ok_or(Error::Unavailable(Missing::Member))?;
+            self.charge(cover.alt.len() as u64)?;
             let (w, h) = cover.size;
             attribute(out, "src", &url);
+            attribute(out, "alt", &cover.alt);
+            if let Some(role) = cover.role.filter(|r| valid_role(r)) {
+                attribute(out, "role", role);
+            }
+            for (name, val) in [
+                ("aria-labelledby", cover.aria_labelledby),
+                ("aria-describedby", cover.aria_describedby),
+                ("aria-hidden", cover.aria_hidden),
+                ("aria-roledescription", cover.aria_roledescription),
+                ("lang", cover.lang),
+                ("xml:lang", cover.xml_lang),
+            ] {
+                if let Some(v) = val {
+                    attribute(out, name, v);
+                }
+            }
             let width = if chapter.layout == Layout::PrePaginated {
                 "100%".to_owned()
             } else {
@@ -214,9 +334,46 @@ impl Build<'_> {
                 }
                 (
                     None,
-                    name @ ("class" | "dir" | "lang" | "title" | "alt" | "height" | "width"
-                    | "colspan" | "rowspan" | "start"),
+                    name @ ("class"
+                    | "dir"
+                    | "lang"
+                    | "title"
+                    | "alt"
+                    | "height"
+                    | "width"
+                    | "colspan"
+                    | "rowspan"
+                    | "start"
+                    | "aria-label"
+                    | "aria-labelledby"
+                    | "aria-describedby"
+                    | "aria-description"
+                    | "aria-details"
+                    | "aria-hidden"
+                    | "aria-level"
+                    | "aria-roledescription"
+                    | "aria-current"
+                    | "aria-colcount"
+                    | "aria-colindex"
+                    | "aria-colspan"
+                    | "aria-rowcount"
+                    | "aria-rowindex"
+                    | "aria-rowspan"
+                    | "aria-posinset"
+                    | "aria-setsize"
+                    | "aria-sort"
+                    | "aria-flowto"
+                    | "aria-owns"),
                 ) => attribute(out, name, value),
+                (None, "role") if valid_role(value) => attribute(out, "role", value),
+                (None, "scope") if tag == "th" => {
+                    let lower = value.to_ascii_lowercase();
+                    if matches!(lower.as_str(), "row" | "col" | "rowgroup" | "colgroup") {
+                        attribute(out, "scope", &lower);
+                    }
+                }
+                (None, "headers") if matches!(tag, "th" | "td") => attribute(out, "headers", value),
+                (None, "abbr") if tag == "th" => attribute(out, "abbr", value),
                 (Some("http://www.w3.org/XML/1998/namespace"), "lang") => {
                     attribute(out, "xml:lang", value)
                 }
@@ -338,5 +495,55 @@ impl Build<'_> {
             _ => out.push_str("<!---->"),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_role;
+
+    #[test]
+    fn valid_role_allows_static_and_dpub_roles_and_rejects_widgets() {
+        for allowed in [
+            "navigation",
+            "region",
+            "heading",
+            "img",
+            "presentation",
+            "none",
+            "table",
+            "columnheader",
+            "rowheader",
+            "cell",
+            "graphics-document",
+            "doc-chapter",
+            "doc-footnote",
+            "doc-noteref",
+            "doc-backlink",
+            "doc-cover",
+            "doc-chapter region",
+            "  doc-toc   navigation  ",
+        ] {
+            assert!(valid_role(allowed), "expected role {allowed:?} to be valid");
+        }
+        for disallowed in [
+            "",
+            "   ",
+            "button",
+            "dialog",
+            "textbox",
+            "link",
+            "grid",
+            "application",
+            "alert",
+            "doc-chapter button",
+            "NAVIGATION",
+            "unknown-role",
+        ] {
+            assert!(
+                !valid_role(disallowed),
+                "expected role {disallowed:?} to be rejected"
+            );
+        }
     }
 }
