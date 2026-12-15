@@ -1,10 +1,15 @@
 //! Point-in-time eligibility for an annotation update. Never writes the source.
-use super::{Bootstrap, Cancellation, Cursor, Error, Logical, ObjectRef, Physical, ReadError};
+use super::{
+    Bootstrap, Cancellation, Cursor, Dict, Error, Logical, ObjectRef, Physical, ReadError,
+};
 use super::{XrefSource, pages, read_exact, stream};
 use crate::access::{AccessLease, Operation};
 use crate::locator::Identity;
 use crate::session::{InstanceId, Session, State};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
+
+const MAX_SCAN_DEPTH: u8 = 32;
 
 /// Evidence from a trusted host for this exact snapshot, never a PDF claim.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -144,22 +149,12 @@ impl Bootstrap<'_> {
                 .map_err(|e| e.into_error())?;
             cursor.0 = rest;
             match object {
-                pages::Object::Value(value) if value.starts_with(b"<<") => {
-                    let dict = Cursor(&value).dict()?;
-                    // Reject form and signature indicators even when the host
-                    // reported an unsigned file. No cryptographic validation here.
-                    if dict.get(b"/AcroForm").is_some()
-                        || dict.get(b"/Perms").is_some()
-                        || dict.get(b"/ByteRange").is_some()
-                        || dict.get(b"/FT") == Some(b"/Sig")
-                        || matches!(dict.get(b"/Type"), Some(b"/Sig" | b"/DocTimeStamp"))
-                    {
-                        return Err(Signature);
-                    }
+                pages::Object::Value(value) => {
+                    scan_value_for_signature(&value, 0, cancel)?;
                 }
-                pages::Object::Value(_) => {}
                 pages::Object::Stream { dictionary, .. } => {
-                    let len = Cursor(&dictionary).dict()?.number(b"/Length")?;
+                    let dict = scan_dict_for_signature(&dictionary, 0, cancel)?;
+                    let len = dict.number(b"/Length")?;
                     let (_, rest) = stream::payload(rest, len.try_into().map_err(|_| Limit)?)?;
                     cursor.0 = rest;
                 }
@@ -175,5 +170,138 @@ impl Bootstrap<'_> {
             return Err(Object);
         }
         request.authorize(cancel)
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_name(raw: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
+    if !raw.starts_with(b"/") || !raw.contains(&b'#') {
+        return Ok(Cow::Borrowed(raw));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    out.push(b'/');
+    let mut i = 1;
+    while i < raw.len() {
+        if raw[i] == b'#' {
+            let hi = raw
+                .get(i + 1)
+                .copied()
+                .and_then(hex_nibble)
+                .ok_or(Error::Invalid)?;
+            let lo = raw
+                .get(i + 2)
+                .copied()
+                .and_then(hex_nibble)
+                .ok_or(Error::Invalid)?;
+            let byte = (hi << 4) | lo;
+            if byte == 0 {
+                return Err(Error::Invalid);
+            }
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    Ok(Cow::Owned(out))
+}
+
+fn scan_dict_for_signature<'a>(
+    bytes: &'a [u8],
+    depth: u8,
+    cancel: &Cancellation,
+) -> Result<Dict<'a>, WritebackDenied> {
+    cancel.check().map_err(|_| WritebackDenied::Cancelled)?;
+    if depth >= MAX_SCAN_DEPTH {
+        return Err(WritebackDenied::Limit);
+    }
+    let dict = Cursor(bytes).dict()?;
+    // Reject form, LTV, and signature indicators even when the host
+    // reported an unsigned file. No cryptographic validation here.
+    if dict.get(b"/AcroForm").is_some()
+        || dict.get(b"/Perms").is_some()
+        || dict.get(b"/DSS").is_some()
+        || dict.get(b"/ByteRange").is_some()
+        || dict.get(b"/FT").map(decode_name).transpose()?.as_deref() == Some(b"/Sig")
+        || matches!(
+            dict.get(b"/Type").map(decode_name).transpose()?.as_deref(),
+            Some(b"/Sig" | b"/DocTimeStamp")
+        )
+    {
+        return Err(WritebackDenied::Signature);
+    }
+    for value in dict.values() {
+        scan_value_for_signature(value, depth + 1, cancel)?;
+    }
+    Ok(dict)
+}
+
+fn scan_value_for_signature(bytes: &[u8], depth: u8, cancel: &Cancellation) -> Check {
+    cancel.check().map_err(|_| WritebackDenied::Cancelled)?;
+    if depth >= MAX_SCAN_DEPTH {
+        return Err(WritebackDenied::Limit);
+    }
+    let mut cursor = Cursor(bytes);
+    cursor.skip();
+    if cursor.0.starts_with(b"<<") {
+        scan_dict_for_signature(cursor.0, depth, cancel)?;
+    } else if cursor.0.starts_with(b"[") {
+        cursor.expect(b"[")?;
+        loop {
+            cancel.check().map_err(|_| WritebackDenied::Cancelled)?;
+            cursor.skip();
+            if cursor.consume(b"]") {
+                break;
+            }
+            let elem = cursor.value(depth + 1)?;
+            scan_value_for_signature(elem, depth + 1, cancel)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_name_handles_plain_and_hex_escaped_names() {
+        assert_eq!(decode_name(b"/Sig").unwrap().as_ref(), b"/Sig");
+        assert_eq!(decode_name(b"/#53ig").unwrap().as_ref(), b"/Sig");
+        assert_eq!(
+            decode_name(b"/#44oc#54imeStamp").unwrap().as_ref(),
+            b"/DocTimeStamp"
+        );
+        assert_eq!(decode_name(b"/#5").unwrap_err(), Error::Invalid);
+        assert_eq!(decode_name(b"/#ZZ").unwrap_err(), Error::Invalid);
+        assert_eq!(decode_name(b"/#00").unwrap_err(), Error::Invalid);
+    }
+
+    #[test]
+    fn scan_value_enforces_depth_limit_and_cancellation() {
+        let cancel = Cancellation::default();
+        let deep = format!("{}1{}", "[".repeat(33), "]".repeat(33));
+        assert_eq!(
+            scan_value_for_signature(deep.as_bytes(), 0, &cancel),
+            Err(WritebackDenied::Limit)
+        );
+        assert_eq!(
+            scan_value_for_signature(b"<<>>", MAX_SCAN_DEPTH, &cancel),
+            Err(WritebackDenied::Limit)
+        );
+        cancel.cancel();
+        assert_eq!(
+            scan_value_for_signature(b"[1 2 3]", 0, &cancel),
+            Err(WritebackDenied::Cancelled)
+        );
     }
 }
