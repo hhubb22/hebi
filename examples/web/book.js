@@ -105,16 +105,35 @@ function open(file) {
       stage.append(strip);
     }
     // The TOC may target a page more than once, or omit a repeated spine item.
-    const first = new Map();
-    function addLink({ index, label, depth, fragment }) {
+    const first = new Map(), tocLinks = [];
+    const root = document.createElement("ol");
+    root.setAttribute("role", "list");
+    $("toc").append(root);
+    const stack = [root];
+    function addLink({ index, label, depth = 0, fragment }) {
+      const rawDepth = Math.max(0, Number(depth) || 0);
+      const maxLevel = stack.at(-1).lastElementChild ? stack.length : stack.length - 1;
+      const level = Math.min(rawDepth, maxLevel);
+      if (level === stack.length) {
+        const list = document.createElement("ol");
+        list.setAttribute("role", "list");
+        stack.at(-1).lastElementChild.append(list);
+        stack.push(list);
+      } else {
+        stack.length = level + 1;
+      }
       const link = document.createElement("button");
       link.textContent = label || `第 ${index + 1} 页`;
-      if (depth) link.style.paddingInlineStart = `${1 + Math.min(depth, 8)}em`;
+      if (rawDepth) link.style.paddingInlineStart = `${1 + Math.min(rawDepth, 8)}em`;
       link.onclick = () => { contents(false); render(index, fragment ? { fragment } : null, link); };
-      $("toc").append(link);
+      const item = document.createElement("li");
+      item.append(link);
+      stack.at(-1).append(item);
+      tocLinks.push(link);
       if (!first.has(index)) first.set(index, link);
     }
     book.first = first;
+    book.tocLinks = tocLinks;
     meta.toc?.forEach(addLink);
     if (meta.tocSource === "spine") {
       const label = document.createElement("p");
@@ -191,7 +210,7 @@ function render(index, focus, link) {
   function updatePosition() {
     $("position").value = `${index + 1} / ${book.meta.pages}`;
     $("toc").querySelector("[aria-current]")?.removeAttribute("aria-current");
-    book.link.setAttribute("aria-current", "true");
+    book.link.setAttribute("aria-current", "location");
   }
   function unavailable(message) {
     if (!current()) return;
@@ -292,7 +311,7 @@ function render(index, focus, link) {
           if (book.focus?.point) {
             for (const id of data.sections) {
               const i = book.meta.toc.findIndex(entry => entry.index === index && entry.fragment === id);
-              if (i >= 0) { book.link = $("toc").querySelectorAll("button")[i]; break; }
+              if (i >= 0) { book.link = book.tocLinks[i]; break; }
             }
           }
           shown();
