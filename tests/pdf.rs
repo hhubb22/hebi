@@ -1,8 +1,10 @@
+#[path = "support/source.rs"]
+mod source;
+
 use hebi::pdf::{Bootstrap, Entry, Error, Limits, Logical, Physical};
-use hebi::source::{ByteSource, Cancellation, MemorySource, ReadError};
+use hebi::source::{Cancellation, MemorySource, ReadError};
 use miniz_oxide::deflate::compress_to_vec_zlib;
-use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use source::CountingSource;
 
 fn open(source: &MemorySource) -> Result<Bootstrap<'_>, Error> {
     Bootstrap::open(source, &Cancellation::default(), Limits::default())
@@ -217,48 +219,6 @@ fn bounded_stream_decode_and_uncompressed_default_type() {
         Bootstrap::open(&source, &Cancellation::default(), limits).err(),
         Some(Error::Limit)
     );
-}
-
-struct CountingSource {
-    inner: MemorySource,
-    reads: AtomicUsize,
-    bytes: AtomicUsize,
-}
-
-impl CountingSource {
-    fn new(inner: MemorySource) -> Self {
-        Self {
-            inner,
-            reads: AtomicUsize::new(0),
-            bytes: AtomicUsize::new(0),
-        }
-    }
-
-    fn reset(&self) {
-        self.reads.store(0, Ordering::SeqCst);
-        self.bytes.store(0, Ordering::SeqCst);
-    }
-
-    fn reads(&self) -> usize {
-        self.reads.load(Ordering::SeqCst)
-    }
-
-    fn bytes(&self) -> usize {
-        self.bytes.load(Ordering::SeqCst)
-    }
-}
-
-impl ByteSource for CountingSource {
-    fn size(&self) -> u64 {
-        self.inner.size()
-    }
-
-    fn read(&self, range: Range<u64>, cancel: &Cancellation) -> Result<Vec<u8>, ReadError> {
-        let out = self.inner.read(range, cancel)?;
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        self.bytes.fetch_add(out.len(), Ordering::SeqCst);
-        Ok(out)
-    }
 }
 
 fn build_objstm_payload(objects: &[(u32, &[u8])]) -> (Vec<u8>, usize) {
