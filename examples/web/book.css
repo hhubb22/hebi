@@ -56,8 +56,9 @@ footer { justify-content: space-between; border-top: 1px solid var(--edge); }
 #turn[dir=rtl] button { direction: ltr; flex-direction: row-reverse; }
 #turn[dir=rtl] svg { transform: rotate(180deg); }
 #toc { position: absolute; top: 0; left: 0; bottom: 0; background: var(--paper); z-index: 1; width: min(320px, 85vw); box-shadow: 4px 6px 17px #272b2215; padding: 22px; overflow-y: auto; }
+#toc ol { list-style: none; margin: 0; padding: 0; }
 #toc button { width: 100%; justify-content: flex-start; margin-bottom: 6px; padding: 12px; white-space: normal; overflow-wrap: anywhere; }
-#toc [aria-current=true] { background: #e5eee6; font-weight: bold; }
+#toc [aria-current] { background: #e5eee6; font-weight: bold; }
 #outline { margin-top: 18px; border-top: 1px solid var(--edge); padding: 18px 0; font-size: 13px; color: #69736b; }
 #outline button { color: var(--green); margin: 6px 0 0; unicode-bidi: isolate; }
 #destination { position: absolute; width: 10px; height: 10px; border-radius: 50%; background: #bd542a; box-shadow: 0 0 0 5px #bd542a35; transform: translate(-50%,-50%); pointer-events: none; }

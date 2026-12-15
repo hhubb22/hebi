@@ -86,7 +86,7 @@ async function check(page, url) {
     await page.click("#contents");
     await menu.nth(i).click();
     const frame = await ready(index);
-    assert.equal(await menu.nth(i).getAttribute("aria-current"), "true");
+    assert.equal(await menu.nth(i).getAttribute("aria-current"), "location");
     if (fragment) {
       // An empty marker targets the next readable text, not the marker's box.
       const visible = await frame.evaluate(id => {

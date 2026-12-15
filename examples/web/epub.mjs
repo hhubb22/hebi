@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { crc32 } from "node:zlib";
 import { fonts, franky, orientations, supplement } from "./epub-paint.mjs";
 
 async function select(frame, target, restored = false) {
@@ -153,9 +154,194 @@ async function inspect({ page, chapter, position, request, turn, capture }, evid
   return { screen, operation };
 }
 
+function nestedTocEpub() {
+  const entries = [
+    ["mimetype", "application/epub+zip"],
+    ["META-INF/container.xml", `<?xml version="1.0" encoding="utf-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`],
+    ["package.opf", `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="id">urn:uuid:5b0b6e82-9e5a-4f3b-8a6b-111111111111</dc:identifier>
+    <dc:language>en</dc:language><dc:title>Nested TOC</dc:title>
+    <meta property="dcterms:modified">2026-12-15T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="ch3"/></spine>
+</package>`],
+    ["nav.xhtml", `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+  <head><title>Contents</title></head>
+  <body>
+    <nav epub:type="toc">
+      <ol>
+        <li>
+          <a href="ch1.xhtml">Part 1</a>
+          <ol>
+            <li>
+              <a href="ch1.xhtml#s1">Chapter 1.1</a>
+              <ol>
+                <li><a href="ch1.xhtml#s2">Section 1.1.1</a></li>
+              </ol>
+            </li>
+            <li><a href="ch2.xhtml">Chapter 1.2</a></li>
+          </ol>
+        </li>
+        <li><a href="ch3.xhtml">Part 2</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`],
+    ["ch1.xhtml", `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head><title>Part 1</title></head>
+  <body>
+    <h1>Part 1</h1>
+    <p>Opening paragraph.</p>
+    <h2 id="s1">Chapter 1.1</h2>
+    ${"<p>Filler paragraph.</p>".repeat(30)}
+    <h3 id="s2">Section 1.1.1</h3>
+    <p>Deep section text.</p>
+  </body>
+</html>`],
+    ["ch2.xhtml", `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head><title>Chapter 1.2</title></head>
+  <body><h1>Chapter 1.2</h1><p>Second chapter text.</p></body>
+</html>`],
+    ["ch3.xhtml", `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head><title>Part 2</title></head>
+  <body><h1>Part 2</h1><p>Third chapter text.</p></body>
+</html>`],
+  ];
+  const local = [], central = [];
+  let offset = 0;
+  for (const [name, content] of entries) {
+    const nameBuf = Buffer.from(name, "utf8");
+    const dataBuf = Buffer.from(content, "utf8");
+    const crc = crc32(dataBuf) >>> 0;
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt32LE(crc, 14);
+    header.writeUInt32LE(dataBuf.length, 18);
+    header.writeUInt32LE(dataBuf.length, 22);
+    header.writeUInt16LE(nameBuf.length, 26);
+    local.push(header, nameBuf, dataBuf);
+    const dir = Buffer.alloc(46);
+    dir.writeUInt32LE(0x02014b50, 0);
+    dir.writeUInt16LE(20, 4);
+    dir.writeUInt16LE(20, 6);
+    dir.writeUInt32LE(crc, 16);
+    dir.writeUInt32LE(dataBuf.length, 20);
+    dir.writeUInt32LE(dataBuf.length, 24);
+    dir.writeUInt16LE(nameBuf.length, 28);
+    dir.writeUInt32LE(offset, 42);
+    central.push(dir, nameBuf);
+    offset += header.length + nameBuf.length + dataBuf.length;
+  }
+  const cdSize = central.reduce((sum, buf) => sum + buf.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, ...central, eocd]);
+}
+
+async function tocHierarchy(page) {
+  const tocPage = await page.context().newPage();
+  try {
+    await tocPage.goto(page.url());
+    const file = { name: "nested-toc.epub", mimeType: "application/epub+zip", buffer: nestedTocEpub() };
+    const waitReady = async () => {
+      await tocPage.waitForFunction(() => ["ready", "error"].includes(document.body.dataset.state));
+      assert.equal(await tocPage.getAttribute("body", "data-state"), "ready");
+    };
+    await tocPage.setInputFiles("#file", file);
+    await waitReady();
+    await tocPage.click("#contents");
+    const dom = await tocPage.evaluate(() => {
+      const toc = document.getElementById("toc");
+      const lists = [...toc.querySelectorAll("ol")];
+      const buttons = [...toc.querySelectorAll("button")];
+      return {
+        rootLists: toc.querySelectorAll(":scope > ol[role='list']").length,
+        listCount: lists.length,
+        allListRoles: lists.every(ol => ol.getAttribute("role") === "list"),
+        listReset: lists.every(ol => {
+          const s = getComputedStyle(ol);
+          return s.listStyleType === "none" && s.marginTop === "0px" && s.paddingLeft === "0px";
+        }),
+        depth0: toc.querySelectorAll(":scope > ol > li").length,
+        depth1: toc.querySelectorAll(":scope > ol > li > ol > li").length,
+        depth2: toc.querySelectorAll(":scope > ol > li > ol > li > ol > li").length,
+        items: buttons.map(b => [b.textContent, b.style.paddingInlineStart, b.getAttribute("aria-current")]),
+      };
+    });
+    assert.equal(dom.rootLists, 1);
+    assert.equal(dom.listCount, 3);
+    assert.equal(dom.allListRoles, true);
+    assert.equal(dom.listReset, true);
+    assert.equal(dom.depth0, 2);
+    assert.equal(dom.depth1, 2);
+    assert.equal(dom.depth2, 1);
+    assert.deepEqual(dom.items, [
+      ["Part 1", "", "location"],
+      ["Chapter 1.1", "2em", null],
+      ["Section 1.1.1", "3em", null],
+      ["Chapter 1.2", "2em", null],
+      ["Part 2", "", null],
+    ]);
+    assert.equal(await tocPage.locator("#toc").getByRole("list").count(), 3);
+    assert.equal(await tocPage.locator("#toc").getByRole("listitem").count(), 5);
+    const cdp = await tocPage.context().newCDPSession(tocPage);
+    try {
+      const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+      const byId = new Map(nodes.map(n => [n.nodeId, n]));
+      const nav = nodes.find(n => n.role?.value === "navigation" && n.name?.value === "目录");
+      assert.ok(nav, "missing TOC navigation node in AXTree");
+      const collect = (id, role) => {
+        const node = byId.get(id);
+        if (!node) return 0;
+        let count = node.role?.value === role ? 1 : 0;
+        for (const child of node.childIds ?? []) count += collect(child, role);
+        return count;
+      };
+      assert.equal(collect(nav.nodeId, "list"), 3);
+      assert.equal(collect(nav.nodeId, "listitem"), 5);
+    } finally {
+      await cdp.detach();
+    }
+    await tocPage.locator("#toc button").nth(2).click();
+    await waitReady();
+    await tocPage.click("#contents");
+    assert.equal(await tocPage.locator("#toc [aria-current='location']").textContent(), "Section 1.1.1");
+    assert.equal(await tocPage.locator("#toc [aria-current]").count(), 1);
+    await tocPage.reload();
+    await tocPage.setInputFiles("#file", file);
+    await waitReady();
+    await tocPage.click("#contents");
+    assert.equal(await tocPage.locator("#toc [aria-current='location']").textContent(), "Section 1.1.1");
+    await tocPage.click("#close");
+  } finally {
+    await tocPage.close();
+  }
+}
+
 export async function epub(driver) {
   const { page, chapter, position, request, turn, open, save, ready, capture, hits } = driver;
   if (["fxl", "idpf", "idpf-bis"].includes(request.case)) return supplement(driver);
+  if (request.case === "mini") await tocHierarchy(page);
   const evidence = { layouts: {} };
   const { screen, operation } = await inspect(driver, evidence);
   const savedPage = await position();
