@@ -147,3 +147,30 @@ class CfiMap {
     return this.read(range);
   }
 }
+
+// Shared image-only chapter visibility checks across Web, Desktop, and iOS.
+// Feature-detect checkVisibility for iOS 16 WebKit compatibility.
+function isVisibleImage(img) {
+  if (!img.naturalWidth || !img.naturalHeight) return false;
+  if (typeof img.checkVisibility === "function") {
+    if (!img.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+  } else {
+    if (getComputedStyle(img).visibility !== "visible") return false;
+    for (let node = img; node; node = node.parentElement) {
+      if (getComputedStyle(node).opacity === "0") return false;
+    }
+  }
+  const rect = img.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0 && rect.left < innerWidth && rect.top < innerHeight &&
+    rect.right > 0 && rect.bottom > 0;
+}
+
+function hasVisibleImage(doc = document) {
+  return Array.from(doc.images).some(img => img.complete && isVisibleImage(img));
+}
+
+async function hasDecodedVisibleImage(doc = document) {
+  const images = Array.from(doc.images);
+  const decoded = await Promise.allSettled(images.map(img => img.decode()));
+  return images.some((img, i) => decoded[i].status === "fulfilled" && isVisibleImage(img));
+}

@@ -92,16 +92,9 @@ addEventListener("message", async ({ source, ports, data }) => {
   };
   // Force style resolution before awaiting the current FontFaceSet promise.
   root.getBoundingClientRect();
-  const images = Array.from(document.images);
-  const decoded = await Promise.allSettled(images.map(img => img.decode()));
   await document.fonts.ready;
-  if (chapter.imageOnly && !images.some((img, i) => {
-    if (decoded[i].status !== "fulfilled" || !img.naturalWidth || !img.naturalHeight ||
-        !img.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
-    const rect = img.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0 && rect.left < innerWidth && rect.top < innerHeight
-      && rect.right > 0 && rect.bottom > 0;
-  })) {
+  const visibleImage = await hasDecodedVisibleImage();
+  if (chapter.imageOnly && !visibleImage) {
     port.postMessage({ type: "imageError" });
     return;
   }
