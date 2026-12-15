@@ -704,3 +704,97 @@ fn cached_indirect_lengths_charge_the_same_budget_as_cold_reads() {
         }
     }
 }
+
+#[test]
+fn malformed_objstm_dictionaries_fail_on_first_4kib_read() {
+    let cancel = Cancellation::default();
+    let cases: [&[u8]; 4] = [
+        // Syntax error inside dictionary.
+        b"<</Type/ObjStm/N 1/First 4/Length 8]>>\nstream\n1 0 true\nendstream",
+        // Structurally invalid dictionary (odd key/value count).
+        b"<</Type/ObjStm/N>>\nstream\n1 0 true\nendstream",
+        // Direct non-stream object instead of stream.
+        b"<</Type/ObjStm/N 1/First 4/Length 8>>",
+        // Stream missing /Type /ObjStm.
+        b"<</Type/XRef/N 1/First 4/Length 8>>\nstream\n1 0 true\nendstream",
+    ];
+    for body in cases {
+        let source = CountingSource::new(build_xref_stream_pdf(
+            &[(10, body.to_vec())],
+            &[(1, 10, 0)],
+            None,
+            4 * 1024 * 1024,
+        ));
+        let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+        source.reset();
+        assert_eq!(pdf.compressed_object(1, &cancel), Err(Error::Invalid));
+        assert_eq!(source.reads(), 1);
+        assert_eq!(source.bytes(), 4096);
+    }
+}
+
+#[test]
+fn oversized_objstm_header_returns_limit_error() {
+    let cancel = Cancellation::default();
+    let (raw, first) = build_objstm_payload(&[(1, b"true")]);
+    let big_extra = format!("/Pad({})", "a".repeat(5000));
+    let source = CountingSource::new(build_xref_stream_pdf(
+        &[(10, make_objstm_dict(1, first, &raw, false, &big_extra))],
+        &[(1, 10, 0)],
+        None,
+        4 * 1024 * 1024,
+    ));
+    let limits = Limits {
+        section_bytes: 4096,
+        ..Limits::default()
+    };
+    let pdf = Bootstrap::open(&source, &cancel, limits).unwrap();
+    source.reset();
+    assert_eq!(pdf.compressed_object(1, &cancel), Err(Error::Limit));
+    assert_eq!(source.reads(), 1);
+    assert_eq!(source.bytes(), 4096);
+}
+
+#[test]
+fn large_objstm_header_appends_suffixes_without_rereading_prefixes() {
+    use std::sync::Mutex;
+
+    struct RecordingSource {
+        inner: MemorySource,
+        ranges: Mutex<Vec<Range<u64>>>,
+    }
+
+    impl ByteSource for RecordingSource {
+        fn size(&self) -> u64 {
+            self.inner.size()
+        }
+
+        fn read(&self, range: Range<u64>, cancel: &Cancellation) -> Result<Vec<u8>, ReadError> {
+            let out = self.inner.read(range.clone(), cancel)?;
+            self.ranges.lock().unwrap().push(range);
+            Ok(out)
+        }
+    }
+
+    let cancel = Cancellation::default();
+    let (raw, first) = build_objstm_payload(&[(1, b"true")]);
+    let big_extra = format!("/Pad({})", "a".repeat(5000));
+    let source = RecordingSource {
+        inner: build_xref_stream_pdf(
+            &[(10, make_objstm_dict(1, first, &raw, false, &big_extra))],
+            &[(1, 10, 0)],
+            None,
+            4 * 1024 * 1024,
+        ),
+        ranges: Mutex::new(Vec::new()),
+    };
+    let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
+    source.ranges.lock().unwrap().clear();
+
+    assert_eq!(pdf.compressed_object(1, &cancel).unwrap(), b"true");
+    let ranges = source.ranges.lock().unwrap();
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(ranges[0].end - ranges[0].start, 4096);
+    assert_eq!(ranges[1].start, ranges[0].end);
+    assert_eq!(ranges[1].end - ranges[1].start, 4096);
+}

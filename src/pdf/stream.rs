@@ -2,8 +2,6 @@ use super::*;
 use pages::Object;
 use std::collections::HashMap;
 
-const OBJSTM_PROBE_BYTES: u64 = 4096;
-
 struct CachedObjStm {
     body: Vec<u8>,
     entries: Vec<(u32, usize, usize)>,
@@ -138,60 +136,6 @@ fn extract_objstm_entry(entry: &CachedObjStm, object_id: u32, index: usize) -> R
         return Err(Error::Invalid);
     }
     Ok(entry.body[start..end].to_vec())
-}
-
-/// Parse an `/ObjStm` header prefix. Returns `Ok(None)` only when the buffer
-/// appears truncated before the end of the `stream` EOL delimiter.
-fn parse_objstm_header<'a>(bytes: &'a [u8], expected: u32) -> Result<Option<(Dict<'a>, usize)>> {
-    let mut input = Cursor(bytes);
-    let n = match input.number() {
-        Ok(n) => n,
-        Err(Error::Invalid) if input.0.is_empty() => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    if n != u64::from(expected) {
-        return if input.0.is_empty() {
-            Ok(None)
-        } else {
-            Err(Error::Invalid)
-        };
-    }
-    let generation = match input.number() {
-        Ok(generation) => generation,
-        Err(Error::Invalid) if input.0.is_empty() => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    if generation != 0 {
-        return if input.0.is_empty() {
-            Ok(None)
-        } else {
-            Err(Error::Invalid)
-        };
-    }
-    match input.expect(b"obj") {
-        Ok(()) => (),
-        Err(Error::Invalid) if input.0.is_empty() => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    let dict = match input.dict() {
-        Ok(dict) => dict,
-        Err(Error::Invalid) => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    if dict.get(b"/Type") != Some(b"/ObjStm") {
-        return Err(Error::Invalid);
-    }
-    match input.expect(b"stream") {
-        Ok(()) => (),
-        Err(Error::Invalid) if input.0.is_empty() => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    match input.stream_eol() {
-        Ok(()) => (),
-        Err(Error::Invalid) if input.0.is_empty() || input.0 == b"\r" => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    Ok(Some((dict, bytes.len() - input.0.len())))
 }
 
 /// A decoded stream and its original dictionary, including any indirect references.
@@ -520,32 +464,19 @@ impl Bootstrap<'_> {
         budget: &mut Budget,
         cancel: &Cancellation,
     ) -> Result<CachedObjStm> {
+        let (object, mut probe) = self.probe_direct_object((id, 0), offset, cancel)?;
+        let Object::Stream { dictionary, start } = object else {
+            return Err(Error::Invalid);
+        };
+        let dict = Cursor(&dictionary).dict()?;
+        if dict.get(b"/Type") != Some(b"/ObjStm") {
+            return Err(Error::Invalid);
+        }
+        let len = budget.charge_input(dict.number(b"/Length")?)?;
+        let header_len = (start.0 - offset.0) as usize;
         let source_size = self.source.size();
-        let available = source_size.saturating_sub(offset.0);
-        let limit = available.min(self.limits.section_bytes as u64);
-        let mut probe_len = limit.min(OBJSTM_PROBE_BYTES);
-        let mut probe = loop {
-            let bytes = self.source.read(offset.0..offset.0 + probe_len, cancel)?;
-            cancel.check()?;
-            match parse_objstm_header(&bytes, id)? {
-                Some(_) => break bytes,
-                None if probe_len < limit => {
-                    probe_len = limit.min(probe_len.saturating_mul(2));
-                }
-                None => return Err(Error::Invalid),
-            }
-        };
-        let (header_len, len) = {
-            let (dict, header_len) = parse_objstm_header(&probe, id)?.ok_or(Error::Invalid)?;
-            let len = budget.charge_input(dict.number(b"/Length")?)?;
-            (header_len, len)
-        };
-        let payload_start = offset
-            .0
-            .checked_add(header_len as u64)
-            .ok_or(Error::Bounds)?;
-        let payload_range = crate::source::checked_range(source_size, payload_start, len as u64)
-            .ok_or(Error::Bounds)?;
+        let payload_range =
+            crate::source::checked_range(source_size, start.0, len as u64).ok_or(Error::Bounds)?;
         if payload(&probe[header_len..], len).is_err() {
             // Leave bounded lookahead for the closing keywords and their separators.
             let lookahead = self.limits.section_bytes.min(4096) as u64;
@@ -557,7 +488,6 @@ impl Bootstrap<'_> {
                 probe.extend_from_slice(&tail);
             }
         }
-        let (dict, _) = parse_objstm_header(&probe, id)?.ok_or(Error::Invalid)?;
         let (raw, _) = payload(&probe[header_len..], len)?;
         let clear = key.map(|k| k.decrypt(raw)).transpose()?;
         let before_decode = budget.decoded;

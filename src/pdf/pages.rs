@@ -331,6 +331,45 @@ impl<'src> Bootstrap<'src> {
         }
     }
 
+    pub(super) fn probe_direct_object(
+        &self,
+        id: ObjectRef,
+        offset: Physical,
+        cancel: &Cancellation,
+    ) -> Result<(Object, Vec<u8>)> {
+        let available = self.source.size().saturating_sub(offset.0);
+        let limit = available.min(self.limits.section_bytes as u64);
+        let mut target = limit.min(4096);
+        let mut buf = Vec::new();
+        loop {
+            let read_start = offset.0 + buf.len() as u64;
+            let expected = (target - buf.len() as u64) as usize;
+            if expected > 0 {
+                let chunk = self.source.read(read_start..offset.0 + target, cancel)?;
+                cancel.check()?;
+                if chunk.len() != expected {
+                    return Err(Error::Read(ReadError::ShortRead));
+                }
+                if buf.is_empty() {
+                    buf = chunk;
+                } else {
+                    buf.extend_from_slice(&chunk);
+                }
+            }
+            match direct_partial(&buf, id, offset, target == available) {
+                Err(syntax::ParseError::Incomplete) if target < limit => {
+                    target = limit.min(target.saturating_mul(2));
+                }
+                Err(syntax::ParseError::Incomplete) if target < available => {
+                    return Err(Error::Limit);
+                }
+                Err(syntax::ParseError::Incomplete) => return Err(Error::Invalid),
+                Err(syntax::ParseError::Error(error)) => return Err(error),
+                Ok((object, _)) => return Ok((object, buf)),
+            }
+        }
+    }
+
     pub(super) fn read_object(
         &self,
         id: ObjectRef,
@@ -354,42 +393,11 @@ impl<'src> Bootstrap<'src> {
                 Ok(Object::Value(value.to_vec()))
             }
             Some(Entry::Direct { offset, generation }) if generation == id.1 => {
-                let available = self.source.size() - offset.0;
-                let limit = available.min(self.limits.section_bytes as u64);
-                let mut target = limit.min(4096);
-                let mut buf = Vec::new();
-                loop {
-                    let read_start = offset.0 + buf.len() as u64;
-                    let expected = (target - buf.len() as u64) as usize;
-                    if expected > 0 {
-                        let chunk = self.source.read(read_start..offset.0 + target, cancel)?;
-                        cancel.check()?;
-                        if chunk.len() != expected {
-                            return Err(Error::Read(ReadError::ShortRead));
-                        }
-                        if buf.is_empty() {
-                            buf = chunk;
-                        } else {
-                            buf.extend_from_slice(&chunk);
-                        }
-                    }
-                    match direct_partial(&buf, id, offset, target == available) {
-                        Err(syntax::ParseError::Incomplete) if target < limit => {
-                            target = limit.min(target.saturating_mul(2));
-                        }
-                        Err(syntax::ParseError::Incomplete) if target < available => {
-                            return Err(Error::Limit);
-                        }
-                        Err(syntax::ParseError::Incomplete) => return Err(Error::Invalid),
-                        Err(syntax::ParseError::Error(error)) => return Err(error),
-                        Ok((mut object, _)) => {
-                            if let Some(key) = key {
-                                key.strings(&mut object, self.limits.section_bytes, cancel)?;
-                            }
-                            return Ok(object);
-                        }
-                    }
+                let (mut object, _) = self.probe_direct_object(id, offset, cancel)?;
+                if let Some(key) = key {
+                    key.strings(&mut object, self.limits.section_bytes, cancel)?;
                 }
+                Ok(object)
             }
             _ => Err(Error::Invalid),
         }
