@@ -37,6 +37,8 @@ pub(super) enum Command {
         index: usize,
         scale: f64,
         rotation: u16,
+        #[serde(default)]
+        fragment: Option<String>,
     },
     Resource {
         key: String,
@@ -162,7 +164,13 @@ impl Book<'_> {
         Index::new(book, chapter, &Cancellation::default()).ok()
     }
 
-    fn render(&mut self, index: usize, scale: f64, rotation: u16) -> Option<Reply> {
+    fn render(
+        &mut self,
+        index: usize,
+        scale: f64,
+        rotation: u16,
+        fragment: Option<String>,
+    ) -> Option<Reply> {
         let view = self.view;
         if !self.reader.navigate(view, Navigate::GoTo(index)) {
             if self.reader.view(view, 0)?.target_index()? != index {
@@ -191,11 +199,34 @@ impl Book<'_> {
                         return None;
                     };
                     let chapter = self.reader.chapter(view, input, 0)?;
-                    let position = book.reading_start(chapter, job.cancellation()).ok()?;
+                    let (position, focus) = match fragment.as_deref().filter(|s| !s.is_empty()) {
+                        Some(id) => {
+                            if chapter.texts.iter().any(|t| !t.text.trim().is_empty()) {
+                                let cfi = Index::new(book, chapter, job.cancellation()).ok()?;
+                                let start = cfi.fragment_point(id)?;
+                                let anchor = cfi.anchor(&start, None)?;
+                                (anchor, Some(start))
+                            } else if chapter.fragments.contains_key(id) {
+                                (book.reading_start(chapter, job.cancellation()).ok()?, None)
+                            } else {
+                                return None;
+                            }
+                        }
+                        None => (book.reading_start(chapter, job.cancellation()).ok()?, None),
+                    };
                     let texts: Vec<_> = chapter
                         .texts
                         .iter()
                         .map(|t| json!({"path":t.path,"text":t.text}))
+                        .collect();
+                    let links: Vec<_> = chapter
+                        .links
+                        .iter()
+                        .map(|link| {
+                            book.reading_order()
+                                .position(|item| item.id == link.occurrence)
+                                .map(|index| json!({"index":index,"fragment":link.fragment}))
+                        })
                         .collect();
                     let assets: BTreeMap<_, _> = chapter
                         .assets
@@ -203,7 +234,7 @@ impl Book<'_> {
                         .map(|(key, a)| (key, &a.media_type))
                         .collect();
                     let body = json!({"assets":assets, "chapter":{"occurrence":chapter.occurrence.0,
-                        "resource":chapter.path, "texts":texts}});
+                        "resource":chapter.path, "texts":texts, "links":links, "focus":focus}});
                     (
                         body,
                         Hits {
@@ -292,9 +323,10 @@ impl Book<'_> {
             index,
             scale,
             rotation,
+            fragment,
         } = command
         {
-            return self.render(index, scale, rotation);
+            return self.render(index, scale, rotation, fragment);
         }
         if frame == 0 {
             return None;

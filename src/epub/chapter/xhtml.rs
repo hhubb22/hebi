@@ -242,7 +242,9 @@ impl Build<'_> {
                     } else {
                         continue;
                     };
-                    attribute(out, "data-hebi-link", &chapter.links.len().to_string());
+                    let index = chapter.links.len();
+                    attribute(out, "data-hebi-link", &index.to_string());
+                    attribute(out, "href", &format!("#hebi-link-{index}"));
                     chapter.links.push(Link {
                         occurrence,
                         fragment,

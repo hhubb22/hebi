@@ -299,6 +299,13 @@ function render(index, focus, link) {
         }
         if (data.type === "selection") select(data.range && { epub: data.range });
         if (data.type === "key") key(data.key);
+        if (data.type === "navigate") {
+          if (Number.isSafeInteger(data.index) && data.index >= 0 && data.index < book.meta.pages) {
+            render(data.index, data.fragment ? { fragment: data.fragment } : null);
+          } else {
+            notice("无法打开此链接", true);
+          }
+        }
       };
       iframe.addEventListener("load", () => {
         if (current()) iframe.contentWindow.postMessage({ chapter: data, font: book.font, bytes: pixels },

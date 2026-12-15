@@ -132,8 +132,8 @@ static partial class Probe {
             if (Id != 0) bar.Enabled = true;
         }
 
-        async Task Render(int index) {
-            Page = Call<Frame>(Id, Token, new { type = "render", index, scale = size / 100.0, rotation });
+        async Task Render(int index, string fragment = null) {
+            Page = Call<Frame>(Id, Token, new { type = "render", index, scale = size / 100.0, rotation, fragment });
             ulong pending = Token = Page.frame;
             Selection = null;
             Notes = null;
@@ -195,6 +195,22 @@ static partial class Probe {
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.NewWindowRequested += (s,e) => e.Handled = true;
             core.NavigationStarting += (s,e) => {
+                string linkPrefix = Prefix + "chapter#hebi-link-";
+                if (Id != 0 && navigation == null && e.Uri.StartsWith(linkPrefix, StringComparison.Ordinal)) {
+                    e.Cancel = true;
+                    int idx;
+                    if (int.TryParse(e.Uri.Substring(linkPrefix.Length), out idx) &&
+                        Page != null && Page.chapter != null && Page.chapter.links != null &&
+                        idx >= 0 && idx < Page.chapter.links.Length && Page.chapter.links[idx] != null) {
+                        var target = Page.chapter.links[idx];
+                        BeginInvoke(new Action(() => {
+                            if (Id != 0 && bar.Enabled) Start(() => Render(target.index, target.fragment));
+                        }));
+                    } else {
+                        BeginInvoke(new Action(() => { if (Id != 0) status.Text = "Unavailable link"; }));
+                    }
+                    return;
+                }
                 e.Cancel = Id == 0 || navigation == null || navigationId != 0 || e.Uri != Prefix + "chapter";
                 if (!e.Cancel) navigationId = e.NavigationId;
             };
@@ -232,13 +248,15 @@ static partial class Probe {
 
         // Resolve only the core's opaque identifiers relative to this frame.
         // Replacing strings in the full XML could corrupt the source text map.
-        static byte[] MapUrls(byte[] bytes, string mime) {
+        public static byte[] MapUrls(byte[] bytes, string mime) {
             Func<string,string> css = s => s.Replace("url('hebi-resource:", "url('./hebi-resource:");
             if (mime == "text/css") return Utf8.GetBytes(css(Utf8.GetString(bytes)));
             if (mime != "application/xhtml+xml") return bytes;
             var xml = new XmlDocument { PreserveWhitespace = true, XmlResolver = null };
             xml.LoadXml(Utf8.GetString(bytes));
-            foreach (XmlAttribute a in xml.SelectNodes("//@src | //@href")) a.Value = "./" + a.Value;
+            foreach (XmlAttribute a in xml.SelectNodes("//@src | //@href")) {
+                if (a.Value.StartsWith("hebi-resource:", StringComparison.Ordinal)) a.Value = "./" + a.Value;
+            }
             foreach (XmlNode n in xml.SelectNodes("//@style | //*[local-name()='style']")) n.InnerText = css(n.InnerText);
             return Utf8.GetBytes(xml.OuterXml);
         }
@@ -259,9 +277,15 @@ static partial class Probe {
                 window.hebi = new CfiMap(document.documentElement, chapter);
                 const style = document.createElementNS(document.documentElement.namespaceURI, 'style');
                 style.textContent = 'body { margin: 32px; color: #24332f; font: " + size / 5 + @"px/1.6 Georgia, serif; }' +
-                    '::highlight(hebi) { background: #ffdf72; color: #202020; }';
+                    '::highlight(hebi) { background: #ffdf72; color: #202020; }' +
+                    'a[data-hebi-link]:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }';
                 document.head.append(style);
                 if (document.contentType !== 'application/xhtml+xml') return false;
+                if (chapter.focus) {
+                    const range = window.hebi.project(chapter.focus);
+                    if (!range) return false;
+                    window.hebi.reveal(range);
+                }
                 if (chapter.texts.some(t => t.text.trim())) {
                     document.body.style.fontSize = '" + size / 5 + @"px';
                     return document.body.getBoundingClientRect().height > 0;
