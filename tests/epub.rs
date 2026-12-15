@@ -8,7 +8,11 @@ use hebi::{
     session::{Event, InstanceId, Notice, Outcome, Session},
     source::{ByteSource, Cancellation, MemorySource, ReadError},
 };
-use std::{cell::RefCell, ops::Range};
+use source::CountingSource;
+use std::ops::Range;
+
+#[path = "support/source.rs"]
+mod source;
 
 #[path = "epub/images.rs"]
 mod images;
@@ -275,24 +279,14 @@ fn invalid_boundaries_headers_and_integrity() {
 
 #[test]
 fn reads_tail_first_and_propagates_cancellation() {
-    struct Trace(MemorySource, RefCell<Vec<Range<u64>>>);
-    impl ByteSource for Trace {
-        fn size(&self) -> u64 {
-            self.0.size()
-        }
-        fn read(&self, r: Range<u64>, c: &Cancellation) -> Result<Vec<u8>, ReadError> {
-            self.1.borrow_mut().push(r.clone());
-            self.0.read(r, c)
-        }
-    }
     let mut archive = fixture(&[], true);
     let end = archive.len();
     put16(&mut archive, end - 2, u16::MAX);
     archive.resize(end + 65535, 0);
-    let source = Trace(MemorySource::new(archive), RefCell::default());
+    let source = CountingSource::from_bytes(archive);
     let cancel = Cancellation::default();
     let book = Container::open(&source, Limits::default(), &cancel).unwrap();
-    assert_eq!(source.1.borrow()[0], source.size() - 65557..source.size());
+    assert_eq!(source.ranges()[0], source.size() - 65557..source.size());
     cancel.cancel();
     assert_eq!(
         book.read(XML, &cancel),
@@ -331,35 +325,6 @@ fn zip64_uses_full_width_member_and_directory_offsets() {
     let cancel = Cancellation::default();
     let book = Container::open(&source, Limits::default(), &cancel).unwrap();
     assert_eq!(book.read(XML, &cancel).unwrap(), b"<container/>");
-}
-
-struct CountingSource {
-    inner: MemorySource,
-    reads: RefCell<Vec<Range<u64>>>,
-}
-
-impl CountingSource {
-    fn new(data: Vec<u8>) -> Self {
-        Self {
-            inner: MemorySource::new(data),
-            reads: RefCell::default(),
-        }
-    }
-
-    fn take_reads(&self) -> Vec<Range<u64>> {
-        std::mem::take(&mut *self.reads.borrow_mut())
-    }
-}
-
-impl ByteSource for CountingSource {
-    fn size(&self) -> u64 {
-        self.inner.size()
-    }
-
-    fn read(&self, range: Range<u64>, cancel: &Cancellation) -> Result<Vec<u8>, ReadError> {
-        self.reads.borrow_mut().push(range.clone());
-        self.inner.read(range, cancel)
-    }
 }
 
 fn ten_chapter_epub(wide: bool) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
@@ -409,31 +374,31 @@ fn coalesced_reads_and_eof_tail_reuse() {
     let cancel = Cancellation::default();
     for wide in [false, true] {
         let (data, chapters) = ten_chapter_epub(wide);
-        let source = CountingSource::new(data);
+        let source = CountingSource::from_bytes(data);
 
         // Container::open reads EOF tail once (reusing it for ZIP64 EOCD and
         // central directory) and reads mimetype in one exact read.
         let book = Container::open(&source, Limits::default(), &cancel).unwrap();
-        let open_reads = source.take_reads();
+        let open_reads = source.take_ranges();
         assert_eq!(open_reads.len(), 2, "wide={wide}: {open_reads:?}");
         assert_eq!(open_reads[1], 0..58);
 
         // Publication::open reads container.xml and package.opf (1 read each).
         let publication = Publication::open(&book, &cancel).unwrap();
-        let pub_reads = source.take_reads();
+        let pub_reads = source.take_ranges();
         assert_eq!(pub_reads.len(), 2, "wide={wide}: {pub_reads:?}");
 
         // Publication::toc reads nav.xhtml in 1 read (5 reads total for startup).
         let toc = publication.toc(&cancel).unwrap();
         assert_eq!(toc.len(), 1);
-        let toc_reads = source.take_reads();
+        let toc_reads = source.take_ranges();
         assert_eq!(toc_reads.len(), 1, "wide={wide}: {toc_reads:?}");
 
         // Reading 10 chapters takes 10 reads (1 read per chapter).
         for (path, expected) in &chapters {
             assert_eq!(book.read(path, &cancel).unwrap(), *expected);
         }
-        let chapter_reads = source.take_reads();
+        let chapter_reads = source.take_ranges();
         assert_eq!(chapter_reads.len(), 10, "wide={wide}: {chapter_reads:?}");
     }
 
@@ -443,16 +408,16 @@ fn coalesced_reads_and_eof_tail_reuse() {
     let end = partial.len();
     put16(&mut partial, end - 2, comment_len);
     partial.resize(end + comment_len as usize, 0);
-    let source = CountingSource::new(partial);
+    let source = CountingSource::from_bytes(partial);
     let book = Container::open(&source, Limits::default(), &cancel).unwrap();
-    let reads = source.take_reads();
+    let reads = source.take_ranges();
     let tail_start = source.size() - (22 + u16::MAX as u64);
     assert_eq!(reads.len(), 3, "partial overlap reads: {reads:?}");
     assert_eq!(reads[0], tail_start..source.size());
     assert_eq!(reads[1].end, tail_start);
     assert_eq!(reads[2], 0..58);
     assert_eq!(book.read(CHAPTER, &cancel).unwrap(), b"hello world");
-    assert_eq!(source.take_reads().len(), 1);
+    assert_eq!(source.take_ranges().len(), 1);
 }
 
 #[test]
@@ -596,11 +561,11 @@ fn oversized_extra_field_falls_back_to_two_reads_and_validates() {
     body.extend_from_slice(&end);
 
     let cancel = Cancellation::default();
-    let source = CountingSource::new(body.clone());
+    let source = CountingSource::from_bytes(body.clone());
     let book = Container::open(&source, Limits::default(), &cancel).unwrap();
-    let _ = source.take_reads();
+    let _ = source.take_ranges();
     assert_eq!(book.read(CHAPTER, &cancel).unwrap(), payload);
-    let reads = source.take_reads();
+    let reads = source.take_ranges();
     assert_eq!(
         reads.len(),
         2,
@@ -637,18 +602,18 @@ fn repeat_member_read_uses_cached_payload_range_without_slack() {
             &[(CHAPTER, payload), ("EPUB/tail.xhtml", &[0u8; 512])],
             wide,
         );
-        let source = CountingSource::new(data);
+        let source = CountingSource::from_bytes(data);
         let book = Container::open(&source, Limits::default(), &cancel).unwrap();
-        let _ = source.take_reads();
+        let _ = source.take_ranges();
 
         assert_eq!(book.read(CHAPTER, &cancel).unwrap(), payload);
-        let first_reads = source.take_reads();
+        let first_reads = source.take_ranges();
         assert_eq!(first_reads.len(), 1);
         assert!(first_reads[0].end - first_reads[0].start > packed_len);
 
         // Repeat read uses cached Range<u64> with exact compressed payload length and zero slack.
         assert_eq!(book.read(CHAPTER, &cancel).unwrap(), payload);
-        let repeat_reads = source.take_reads();
+        let repeat_reads = source.take_ranges();
         assert_eq!(repeat_reads.len(), 1);
         assert_eq!(repeat_reads[0].end - repeat_reads[0].start, packed_len);
 
@@ -659,7 +624,7 @@ fn repeat_member_read_uses_cached_payload_range_without_slack() {
             book.read(CHAPTER, &cancelled),
             Err(Error::Source(ReadError::Cancelled))
         );
-        assert!(source.take_reads().is_empty());
+        assert!(source.take_ranges().is_empty());
     }
 }
 

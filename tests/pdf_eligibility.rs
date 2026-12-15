@@ -1,5 +1,7 @@
 #[path = "support/pdf.rs"]
 mod pdf;
+#[path = "support/source.rs"]
+mod source;
 
 use hebi::{
     access::{AccessError, AccessLease, Grant, Operation, Policy, Provider, Reply},
@@ -13,7 +15,8 @@ use hebi::{
     source::{ByteSource, Cancellation, ReadError},
 };
 use sha2::{Digest, Sha256};
-use std::{cell::Cell, ops::Range};
+use source::CountingSource;
+use std::cell::Cell;
 
 fn sample(extra: &str) -> String {
     let source = pdf::document(&[
@@ -45,35 +48,11 @@ fn identity(bytes: &[u8]) -> Identity {
     }
 }
 
-struct Source {
-    bytes: Vec<u8>,
-    reads: Cell<usize>,
-    fail: Cell<Option<usize>>,
-}
-
-impl Source {
-    fn new(input: &str) -> Self {
-        Self {
-            bytes: input.as_bytes().to_vec(),
-            reads: Cell::default(),
-            fail: Cell::default(),
-        }
-    }
-}
-
-impl ByteSource for Source {
-    fn size(&self) -> u64 {
-        self.bytes.len() as u64
-    }
-
-    fn read(&self, range: Range<u64>, cancel: &Cancellation) -> Result<Vec<u8>, ReadError> {
-        self.reads.set(self.reads.get() + 1);
-        if self.fail.get() == Some(self.reads.get()) {
-            return Err(ReadError::Io(std::io::ErrorKind::PermissionDenied));
-        }
-        cancel.check()?;
-        Ok(self.bytes[range.start as usize..range.end as usize].to_vec())
-    }
+fn snapshot_bytes(source: &CountingSource) -> Vec<u8> {
+    let inner = source.inner();
+    inner
+        .read(0..inner.size(), &Cancellation::default())
+        .unwrap()
 }
 
 #[test]
@@ -83,16 +62,16 @@ fn correction_uses_one_section_window_and_preserves_declared_and_actual_offsets(
         let control = sample("").replace("1.7", version);
         let actual = control.find("xref\n").unwrap() as u64;
         let input = early(&control);
-        let source = Source::new(&input);
+        let source = CountingSource::from_bytes(input.as_bytes().to_vec());
         for mode in [Mode::Strict, Mode::Compatible] {
-            source.reads.set(0);
+            source.reset();
             let log = Diagnostics::default();
             let options = Options {
                 mode,
                 diagnostics: Some(&log),
             };
             let result = Bootstrap::open_with_options(&source, &cancel, Limits::default(), options);
-            assert_eq!(source.reads.get(), 3);
+            assert_eq!(source.reads(), 3);
             let diagnostic = log.entries();
             assert_eq!(diagnostic.len(), 1);
             let event = diagnostic[0];
@@ -113,7 +92,7 @@ fn correction_uses_one_section_window_and_preserves_declared_and_actual_offsets(
                 assert_eq!(pdf.declared_startxref(), Logical(actual - 1));
                 assert_eq!(pdf.recovery(), Some(Recovery::EarlyStartxref));
                 assert_eq!(pdf.check_writeback(None, &cancel), Err(Denied::Recovered));
-                assert_eq!(source.reads.get(), 3);
+                assert_eq!(source.reads(), 3);
                 assert_eq!(
                     pdf.page_tree(&cancel)
                         .unwrap()
@@ -123,7 +102,10 @@ fn correction_uses_one_section_window_and_preserves_declared_and_actual_offsets(
                     (3, 0)
                 );
             }
-            assert_eq!(identity(&source.bytes), identity(input.as_bytes()));
+            assert_eq!(
+                identity(&snapshot_bytes(&source)),
+                identity(input.as_bytes())
+            );
         }
     }
 }
@@ -145,7 +127,7 @@ fn no_stacking_other_offsets_or_retry_after_failure() {
         input.replace("/Size 5", "/Size 5/Encrypt 1 0 R"),
         input.replace("0000000009", "0000000000"),
     ] {
-        let source = Source::new(&invalid);
+        let source = CountingSource::from_bytes(invalid.into_bytes());
         let log = Diagnostics::default();
         let options = Options {
             mode: Mode::Compatible,
@@ -156,9 +138,9 @@ fn no_stacking_other_offsets_or_retry_after_failure() {
         );
         assert_eq!(log.entries().len(), 1);
         assert_eq!(log.entries()[0].outcome, Outcome::Rejected);
-        assert_eq!(source.reads.get(), 3);
+        assert_eq!(source.reads(), 3);
     }
-    let source = Source::new(&input);
+    let source = CountingSource::from_bytes(input.into_bytes());
     let limits = Limits {
         entries: 4,
         ..Limits::default()
@@ -167,23 +149,23 @@ fn no_stacking_other_offsets_or_retry_after_failure() {
         Bootstrap::open(&source, &cancel, limits).err(),
         Some(Error::Limit)
     );
-    assert_eq!(source.reads.get(), 3);
+    assert_eq!(source.reads(), 3);
     for failure in 1..=3 {
-        source.reads.set(0);
-        source.fail.set(Some(failure));
+        source.reset();
+        source.fail_on_read(Some(failure));
         assert!(matches!(
             Bootstrap::open(&source, &cancel, Limits::default()),
             Err(Error::Read(ReadError::Io(_)))
         ));
-        assert_eq!(source.reads.get(), failure);
+        assert_eq!(source.reads(), failure);
     }
     cancel.cancel();
-    source.reads.set(0);
+    source.reset();
     assert_eq!(
         Bootstrap::open(&source, &cancel, limits).err(),
         Some(Error::Read(ReadError::Cancelled))
     );
-    assert_eq!(source.reads.get(), 0);
+    assert_eq!(source.reads(), 0);
 }
 
 #[test]
@@ -198,23 +180,28 @@ fn old_tables_and_streams_cannot_stand_in_for_the_final_revision() {
                 mode,
                 diagnostics: Some(&log),
             };
-            let normal = Source::new(&input.replace("\nstartxref", "\n% comment\r\n\tstartxref"));
+            let normal = CountingSource::from_bytes(
+                input
+                    .replace("\nstartxref", "\n% comment\r\n\tstartxref")
+                    .into_bytes(),
+            );
             let pdf =
                 Bootstrap::open_with_options(&normal, &cancel, Limits::default(), options).unwrap();
             assert_eq!(pdf.revision_sources(), [source_type]);
             assert_eq!(pdf.recovery(), None);
             assert!(log.entries().is_empty());
             let old = pdf.revisions()[0].0;
-            let stale = Source::new(&format!(
-                "{input}xref\ntrailer\n<</Size 5/Prev {old}>>\nstartxref\n{old}\n%%EOF\n"
-            ));
+            let stale = CountingSource::from_bytes(
+                format!("{input}xref\ntrailer\n<</Size 5/Prev {old}>>\nstartxref\n{old}\n%%EOF\n")
+                    .into_bytes(),
+            );
             assert_eq!(
                 Bootstrap::open_with_options(&stale, &cancel, Limits::default(), options).err(),
                 Some(Error::RevisionConflict)
             );
             assert_eq!(log.entries()[0].cause, Cause::RevisionConflict);
             assert_eq!(log.entries()[0].outcome, Outcome::Rejected);
-            assert_eq!(stale.reads.get(), 3);
+            assert_eq!(stale.reads(), 3);
         }
     }
 }
@@ -233,7 +220,7 @@ fn linearized_forward_pointer_must_still_reach_the_final_marker() {
     let data = data
         .replace("/L 000000", &format!("/L {:06}", data.len()))
         .replace("999999", &format!("{main:06}"));
-    let source = Source::new(&data);
+    let source = CountingSource::from_bytes(data.as_bytes().to_vec());
     let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
     assert_eq!(
         pdf.revisions(),
@@ -244,14 +231,15 @@ fn linearized_forward_pointer_must_still_reach_the_final_marker() {
         entries: 1,
         ..Limits::default()
     };
-    source.reads.set(0);
+    source.reset();
     assert_eq!(
         Bootstrap::open(&source, &cancel, limits).err(),
         Some(Error::Limit)
     );
-    assert_eq!(source.reads.get(), 3);
+    assert_eq!(source.reads(), 3);
 
-    let stale = Source::new(&format!("{data}startxref\n{first}\n%%EOF\n"));
+    let stale =
+        CountingSource::from_bytes(format!("{data}startxref\n{first}\n%%EOF\n").into_bytes());
     assert_eq!(
         Bootstrap::open(&stale, &cancel, Limits::default()).err(),
         Some(Error::RevisionConflict)
@@ -260,12 +248,16 @@ fn linearized_forward_pointer_must_still_reach_the_final_marker() {
 
 #[test]
 fn encrypted_snapshots_never_grant_modification() {
-    let source = Source::new(&sample("").replace("/Size 5", "/Size 5/Encrypt 4 0 R"));
+    let source = CountingSource::from_bytes(
+        sample("")
+            .replace("/Size 5", "/Size 5/Encrypt 4 0 R")
+            .into_bytes(),
+    );
     let cancel = Cancellation::default();
     let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
     assert_eq!(pdf.page_tree(&cancel).err(), Some(Error::Encrypted));
     assert_eq!(pdf.check_writeback(None, &cancel), Err(Denied::Encrypted));
-    assert_eq!(source.reads.get(), 3);
+    assert_eq!(source.reads(), 3);
 }
 
 struct Host(Vec<Operation>);
@@ -331,12 +323,12 @@ fn request<'a>(
 #[test]
 fn writeback_needs_a_live_grant_and_a_matching_full_digest_and_page() {
     let cancel = Cancellation::default();
-    let source = Source::new(&sample(""));
-    let baseline = identity(&source.bytes);
+    let source = CountingSource::from_bytes(sample("").into_bytes());
+    let baseline = identity(&snapshot_bytes(&source));
     let pdf = Bootstrap::open(&source, &cancel, Limits::default()).unwrap();
     let (session, mut lease) = access(FULL);
     let proof = request(&session, &lease, &baseline, &pdf);
-    source.reads.set(0);
+    source.reset();
     assert_eq!(pdf.check_writeback(None, &cancel), Err(Denied::Permission));
     for operations in [
         &FULL[..1],
@@ -403,10 +395,10 @@ fn writeback_needs_a_live_grant_and_a_matching_full_digest_and_page() {
             Err(Denied::Signature)
         );
     }
-    assert_eq!(source.reads.get(), 0);
-    source.fail.set(Some(1));
+    assert_eq!(source.reads(), 0);
+    source.fail_on_read(Some(1));
     assert_eq!(check(proof), Err(Denied::Read));
-    assert_eq!(source.reads.get(), 1);
+    assert_eq!(source.reads(), 1);
     assert_eq!(
         check(WritebackRequest {
             baseline: &changed,
@@ -440,7 +432,7 @@ fn writeback_needs_a_live_grant_and_a_matching_full_digest_and_page() {
         pdf.check_writeback(Some(request(&session, &lease, &baseline, &pdf)), &cancel),
         Err(Denied::Permission)
     );
-    assert_eq!(identity(&source.bytes), baseline);
+    assert_eq!(identity(&snapshot_bytes(&source)), baseline);
 }
 
 #[test]
@@ -485,7 +477,7 @@ fn readable_inputs_can_still_be_ineligible_even_with_host_permission() {
         ),
     ];
     for (name, input, expected) in cases {
-        let source = Source::new(&input);
+        let source = CountingSource::from_bytes(input.as_bytes().to_vec());
         let before = identity(input.as_bytes());
         let log = Diagnostics::default();
         let options = Options {
@@ -504,7 +496,7 @@ fn readable_inputs_can_still_be_ineligible_even_with_host_permission() {
         let proof = request(&session, &lease, &before, &pdf);
         let result = pdf.check_writeback(Some(proof), &cancel);
         assert_eq!(result, expected, "{name}");
-        assert_eq!(identity(&source.bytes), before);
+        assert_eq!(identity(&snapshot_bytes(&source)), before);
         assert_eq!(
             log.entries().len(),
             usize::from(expected == Err(Denied::Recovered))
@@ -519,17 +511,17 @@ fn readable_inputs_can_still_be_ineligible_even_with_host_permission() {
 
 #[test]
 fn insufficient_authorization_or_budget_never_starts_an_audit() {
-    let source = Source::new(&sample(""));
-    let baseline = identity(&source.bytes);
+    let source = CountingSource::from_bytes(sample("").into_bytes());
+    let baseline = identity(&snapshot_bytes(&source));
     let (session, lease) = access(FULL);
     let cancel = Cancellation::default();
     let limits = Limits {
-        section_bytes: source.bytes.len() - 1,
+        section_bytes: source.size() as usize - 1,
         ..Limits::default()
     };
     let pdf = Bootstrap::open(&source, &cancel, limits).unwrap();
     let proof = request(&session, &lease, &baseline, &pdf);
-    source.reads.set(0);
+    source.reset();
     assert_eq!(
         pdf.check_writeback(Some(proof), &cancel),
         Err(Denied::Limit)
@@ -539,5 +531,5 @@ fn insufficient_authorization_or_budget_never_starts_an_audit() {
         pdf.check_writeback(Some(proof), &cancel),
         Err(Denied::Cancelled)
     );
-    assert_eq!(source.reads.get(), 0);
+    assert_eq!(source.reads(), 0);
 }

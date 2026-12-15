@@ -1,5 +1,7 @@
 #[path = "../examples/web/cfi_fixture.rs"]
 mod fixture;
+#[path = "support/source.rs"]
+mod source;
 
 use hebi::{
     epub::{
@@ -13,9 +15,9 @@ use hebi::{
     locator::{Anchor, Bias, Identity, Locator, Record, Revision},
     raster::Format,
     session::{Event, Notice, Outcome, Session},
-    source::{ByteSource, Cancellation, MemorySource, ReadError},
+    source::{ByteSource, Cancellation, MemorySource},
 };
-use std::{cell::Cell, ops::Range};
+use source::CountingSource;
 
 const CJK: &[u8] = include_bytes!("fixtures/cjk/NotoSansJP-test.ttf");
 
@@ -302,32 +304,17 @@ fn range_over_inline_nodes_and_pages_reprojects_from_verified_cfi() {
     });
 }
 
-struct Counting(MemorySource, Cell<usize>);
-
-impl ByteSource for Counting {
-    fn size(&self) -> u64 {
-        self.0.size()
-    }
-    fn read(&self, range: Range<u64>, c: &Cancellation) -> Result<Vec<u8>, ReadError> {
-        self.1.set(self.1.get() + 1);
-        self.0.read(range, c)
-    }
-}
-
 #[test]
 fn evicted_layout_is_read_again_and_irregular_tiles_match_one_surface() {
-    let source = Counting(
-        MemorySource::new(fixture::epub("<p>AVWWテTest</p>", false)),
-        Cell::new(0),
-    );
+    let source = CountingSource::from_bytes(fixture::epub("<p>AVWWテTest</p>", false));
     open(&source, |book, a, c| {
         let size = [87, 93];
         let mut pager = Pager::new(book, a, identity(), options(size), c).unwrap();
-        let reads = source.1.get();
+        let reads = source.reads();
         assert!(pager.cached_bytes() > 0);
         let id = pager.render(a, size, c).unwrap().unwrap();
         assert!(pager.confirm(a, id).unwrap());
-        assert_eq!(source.1.get(), reads);
+        assert_eq!(source.reads(), reads);
         let expected = pixels(pager.view(a).unwrap(), size);
         assert!(expected.contains(&0));
         pager.set_cache_bytes(pager.cached_bytes() - 1);
@@ -342,7 +329,7 @@ fn evicted_layout_is_read_again_and_irregular_tiles_match_one_surface() {
         assert_eq!(pager.render(a, [1, 1], c), Err(Error::LimitExceeded));
         assert_eq!(pager.render(a, [0, 1], c), Err(Error::InvalidOptions));
         let id = pager.render(a, [11, 7], c).unwrap().unwrap();
-        assert!(source.1.get() > reads);
+        assert!(source.reads() > reads);
         assert!(pager.confirm(a, id).unwrap());
         assert_eq!(pager.cached_bytes(), 0);
         assert_eq!(pixels(pager.view(a).unwrap(), size), expected);

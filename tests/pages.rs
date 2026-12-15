@@ -1,9 +1,12 @@
 #[path = "support/pdf.rs"]
 mod pdf;
+#[path = "support/source.rs"]
+mod source;
 
 use hebi::pdf::{Bootstrap, Error, Limits, Logical, Physical};
 use hebi::source::{Cancellation, MemorySource, ReadError};
 use pdf::document;
+use source::CountingSource;
 
 const CATALOG: &str = "<</Type/Catalog/Pages 2 0 R/Version/1.4>>";
 const CHILD: &str = "<</Type/Page/Parent 2 0 R>>";
@@ -222,44 +225,6 @@ fn incremental_catalog_overrides_earlier_version() {
     assert_eq!(tree.page(0, &c).unwrap().reference, (3, 0));
 }
 
-struct CountingSource {
-    inner: MemorySource,
-    reads: std::sync::atomic::AtomicUsize,
-}
-
-impl CountingSource {
-    fn new(inner: MemorySource) -> Self {
-        Self {
-            inner,
-            reads: std::sync::atomic::AtomicUsize::new(0),
-        }
-    }
-
-    fn reset(&self) {
-        self.reads.store(0, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    fn reads(&self) -> usize {
-        self.reads.load(std::sync::atomic::Ordering::Relaxed)
-    }
-}
-
-impl hebi::source::ByteSource for CountingSource {
-    fn size(&self) -> u64 {
-        self.inner.size()
-    }
-
-    fn read(
-        &self,
-        range: std::ops::Range<u64>,
-        cancel: &Cancellation,
-    ) -> Result<Vec<u8>, ReadError> {
-        self.reads
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.inner.read(range, cancel)
-    }
-}
-
 fn flat_tree_source(pages: usize) -> CountingSource {
     let kids = (0..pages)
         .map(|i| format!("{} 0 R", i + 3))
@@ -373,41 +338,7 @@ fn duplicate_kid_cycle_and_entries_limit_are_preserved_with_cache() {
 mod incremental_reads {
     use super::*;
     use hebi::source::ByteSource;
-    use std::cell::RefCell;
     use std::ops::Range;
-
-    struct CountingSource {
-        inner: MemorySource,
-        reads: RefCell<Vec<Range<u64>>>,
-    }
-
-    impl CountingSource {
-        fn new(bytes: Vec<u8>) -> Self {
-            Self {
-                inner: MemorySource::new(bytes),
-                reads: RefCell::new(Vec::new()),
-            }
-        }
-
-        fn clear(&self) {
-            self.reads.borrow_mut().clear();
-        }
-
-        fn reads(&self) -> Vec<Range<u64>> {
-            self.reads.borrow().clone()
-        }
-    }
-
-    impl ByteSource for CountingSource {
-        fn size(&self) -> u64 {
-            self.inner.size()
-        }
-
-        fn read(&self, range: Range<u64>, cancel: &Cancellation) -> Result<Vec<u8>, ReadError> {
-            self.reads.borrow_mut().push(range.clone());
-            self.inner.read(range, cancel)
-        }
-    }
 
     struct TargetedShortRead {
         inner: MemorySource,
@@ -453,14 +384,14 @@ mod incremental_reads {
         let source = document(&[CATALOG, CHILD, &large, &pad]);
         let cancel = Cancellation::default();
         let bytes = source.read(0..source.size(), &cancel).unwrap();
-        let counting = CountingSource::new(bytes);
+        let counting = CountingSource::from_bytes(bytes);
         let pdf = Bootstrap::open(&counting, &cancel, Limits::default()).unwrap();
 
-        counting.clear();
+        counting.reset();
         let value = pdf.object((3, 0), &cancel).unwrap();
         assert_eq!(value.len(), 131_074);
 
-        let reads = counting.reads();
+        let reads = counting.ranges();
         assert_eq!(reads.len(), 7);
         let total: u64 = reads.iter().map(|r| r.end - r.start).sum();
         assert_eq!(total, 262_144);
@@ -485,12 +416,12 @@ mod incremental_reads {
                 &format!("2 0 obj\n{CHILD}\nendobj\n"),
                 malformed,
             ]);
-            let counting = CountingSource::new(bytes);
+            let counting = CountingSource::from_bytes(bytes);
             let pdf = Bootstrap::open(&counting, &cancel, Limits::default()).unwrap();
 
-            counting.clear();
+            counting.reset();
             assert_eq!(pdf.object((3, 0), &cancel), Err(Error::Invalid));
-            let reads = counting.reads();
+            let reads = counting.ranges();
             assert_eq!(reads.len(), 1);
             assert_eq!(reads[0].end - reads[0].start, 4096);
         }
@@ -594,15 +525,15 @@ mod incremental_reads {
             &format!("2 0 obj\n{CHILD}\nendobj\n"),
             &unclosed,
         ]);
-        let counting = CountingSource::new(bytes);
+        let counting = CountingSource::from_bytes(bytes);
         let limits = Limits {
             section_bytes: 16_384,
             ..Limits::default()
         };
         let pdf = Bootstrap::open(&counting, &cancel, limits).unwrap();
-        counting.clear();
+        counting.reset();
         assert_eq!(pdf.object((3, 0), &cancel), Err(Error::Limit));
-        let reads = counting.reads();
+        let reads = counting.ranges();
         let total: u64 = reads.iter().map(|r| r.end - r.start).sum();
         assert_eq!(total, 16_384);
         for pair in reads.windows(2) {
