@@ -266,13 +266,7 @@ static partial class Probe {
                     document.body.style.fontSize = '" + size / 5 + @"px';
                     return document.body.getBoundingClientRect().height > 0;
                 }
-                return Array.from(document.images).some(img => {
-                    if (!img.complete || !img.naturalWidth || !img.naturalHeight ||
-                        !img.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
-                    const r = img.getBoundingClientRect();
-                    return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 &&
-                        r.left < innerWidth && r.top < innerHeight;
-                });
+                return hasVisibleImage();
             })()");
             Require(result == "true", "chapter source map or layout");
             using (var stream = new MemoryStream()) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
