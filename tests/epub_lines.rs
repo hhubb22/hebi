@@ -404,6 +404,123 @@ fn budgets_fail_closed_and_cancel_disallows_drawing() {
     );
 }
 
+#[test]
+fn css_cascade_order_duplicate_classes_and_case_insensitive_values() {
+    let c = Cancellation::default();
+    let book = sample(
+        r#"<style>
+            * { color: BLACK; font-size: 10PX; }
+            p { color: RED; font-size: 12px; }
+            .a { color: GREEN; font-size: 14px; }
+            p.a { color: BLUE; }
+            .a.b { color: #00FF00; font-size: 16px; }
+            .a.b { color: #112233; }
+            #hero { color: #445566; font-size: 20px; }
+            .imp { color: #ABCDEF !IMPORTANT; }
+            #imp_id { color: #123456 !important; }
+        </style>"#,
+        concat!(
+            r#"<p>T</p>"#,
+            r#"<p class="a a">A</p>"#,
+            r#"<p class="b a a">B</p>"#,
+            r#"<p id="hero" class="a b">H</p>"#,
+            r#"<p id="hero" class="a b" style="color: #778899; font-size: 1.5EM;">I</p>"#,
+            r#"<p id="imp_id" class="imp" style="color: #010203;">S</p>"#,
+            r#"<p id="imp_id" class="imp" style="color: #FEDBCA !IMPORTANT; font-size: 200%;">N</p>"#,
+        ),
+    );
+    let result = layout(&book, Options::default(), &c).unwrap();
+    assert_eq!(result.lines.len(), 7);
+    let first = |i: usize| &result.lines[i].clusters[0];
+    // Tag beats universal.
+    assert_eq!(first(0).color, [255, 0, 0, 255]);
+    assert_eq!(first(0).size, 12.);
+    // Tag+class beats single class; duplicate class attribute does not break cascade.
+    assert_eq!(first(1).color, [0, 0, 255, 255]);
+    assert_eq!(first(1).size, 14.);
+    // Multi-class beats tag+class; later source order wins on equal specificity.
+    assert_eq!(first(2).color, [0x11, 0x22, 0x33, 255]);
+    assert_eq!(first(2).size, 16.);
+    // ID beats multi-class.
+    assert_eq!(first(3).color, [0x44, 0x55, 0x66, 255]);
+    assert_eq!(first(3).size, 20.);
+    // Inline style beats ID; relative em resolves against parent (body -> 10px from *).
+    assert_eq!(first(4).color, [0x77, 0x88, 0x99, 255]);
+    assert_eq!(first(4).size, 15.);
+    // Stylesheet !important (higher specificity #imp_id over .imp) beats normal inline style.
+    assert_eq!(first(5).color, [0x12, 0x34, 0x56, 255]);
+    // Inline !important beats stylesheet !important; % resolves against parent (10px -> 20px).
+    assert_eq!(first(6).color, [0xFE, 0xDB, 0xCA, 255]);
+    assert_eq!(first(6).size, 20.);
+}
+
+#[test]
+fn large_class_stylesheet_stays_within_work_budget() {
+    let c = Cancellation::default();
+    let num_rules = 1_000;
+    let num_elements = 2_000;
+    let mut css = String::new();
+    for r in 0..num_rules {
+        css.push_str(&format!(
+            ".cls{r} {{ color: #{:06x}; font-size: 16px; }}\n",
+            (r * 7919) & 0xffffff
+        ));
+    }
+    let mut body = String::new();
+    for e in 0..num_elements {
+        let cls = e % num_rules;
+        body.push_str(&format!(r#"<p class="cls{cls}">a</p>"#));
+    }
+    let mut book = sample(
+        r#"<link rel="stylesheet" href="hebi-resource:1-0"/>"#,
+        &body,
+    );
+    book.assets.insert(
+        "hebi-resource:1-0".into(),
+        Asset {
+            path: "EPUB/large.css".into(),
+            media_type: "text/css".into(),
+            bytes: css.into_bytes(),
+        },
+    );
+    let result = layout(&book, Options::default(), &c).unwrap();
+    assert_eq!(result.lines.len(), num_elements);
+    assert_eq!(result.lines[0].clusters[0].color, [0, 0, 0, 255]);
+    let expected_rgb = (3 * 7919) & 0xffffff;
+    assert_eq!(
+        result.lines[3].clusters[0].color,
+        [
+            ((expected_rgb >> 16) & 0xff) as u8,
+            ((expected_rgb >> 8) & 0xff) as u8,
+            (expected_rgb & 0xff) as u8,
+            255,
+        ]
+    );
+}
+
+#[test]
+fn pathological_universal_rules_still_exceed_work_budget() {
+    let c = Cancellation::default();
+    let css = "* { color: red; }\n".repeat(4096);
+    let body = "<p>a</p>".repeat(500);
+    let mut book = sample(
+        r#"<link rel="stylesheet" href="hebi-resource:1-0"/>"#,
+        &body,
+    );
+    book.assets.insert(
+        "hebi-resource:1-0".into(),
+        Asset {
+            path: "EPUB/hostile.css".into(),
+            media_type: "text/css".into(),
+            bytes: css.into_bytes(),
+        },
+    );
+    assert_eq!(
+        layout(&book, Options::default(), &c).unwrap_err(),
+        Error::LimitExceeded
+    );
+}
+
 fn w3c(name: &str, expected: usize, inspect: impl Fn(&Chapter)) {
     let dir = std::path::PathBuf::from(std::env::var_os("HEBI_EPUB_EXAMPLES").unwrap());
     let c = Cancellation::default();
