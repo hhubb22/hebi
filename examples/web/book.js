@@ -126,6 +126,8 @@ function open(file) {
       if (meta.toc) {
         const slot = document.createElement("article");
         slot.style.order = meta.rtl ? -i : i;
+        slot.inert = true;
+        slot.setAttribute("aria-hidden", "true");
         const label = document.createElement("span");
         label.textContent = first.get(i).textContent;
         slot.append(label);
@@ -134,6 +136,20 @@ function open(file) {
     }
     render(meta.index, meta.focus);
   });
+}
+
+function activateSlot(book, index) {
+  const track = $("track"), slot = track.children[index];
+  track.querySelector("iframe")?.remove();
+  if (book.slot && book.slot !== slot) {
+    book.slot.inert = true;
+    book.slot.setAttribute("aria-hidden", "true");
+  }
+  slot.inert = false;
+  slot.removeAttribute("aria-hidden");
+  book.slot = slot;
+  track.style.transform = `translateX(${-slot.offsetLeft}px)`;
+  return slot;
 }
 
 function select(value) {
@@ -199,9 +215,7 @@ function render(index, focus, link) {
     book.port?.close();
     book.port = null;
     book.meta.restored = false;
-    const track = $("track"), slot = track.children[index];
-    track.querySelector("iframe")?.remove();
-    track.style.transform = `translateX(${-slot.offsetLeft}px)`;
+    const slot = activateSlot(book, index);
     const panel = document.createElement("section");
     panel.id = "unavailable";
     const reason = document.createElement("p");
@@ -271,9 +285,7 @@ function render(index, focus, link) {
         $("size").value = "固定版式";
         $("less").disabled = $("more").disabled = true;
       }
-      const track = $("track"), slot = track.children[index];
-      track.querySelector("iframe")?.remove();
-      track.style.transform = `translateX(${-slot.offsetLeft}px)`;
+      const slot = activateSlot(book, index);
       const iframe = document.createElement("iframe");
       iframe.title = slot.textContent;
       iframe.sandbox = "allow-scripts";

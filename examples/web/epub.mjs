@@ -108,6 +108,15 @@ async function inspect({ page, chapter, position, request, turn, capture }, evid
       const active = document.querySelector("iframe").parentElement;
       const delta = active.getBoundingClientRect().x - document.querySelector("#strip").getBoundingClientRect().x;
       if (Math.abs(delta) > 2) throw Error("mounted slot is off screen");
+      for (const slot of slots) {
+        const rect = slot.getBoundingClientRect();
+        if (slot === active) {
+          if (slot.inert || slot.hasAttribute("aria-hidden")) throw Error("active slot is hidden");
+        } else {
+          if (!slot.inert || slot.getAttribute("aria-hidden") !== "true") throw Error("inactive slot is exposed");
+          if (rect.width <= 0 || rect.height <= 0) throw Error("inactive slot collapsed");
+        }
+      }
       return slots.indexOf(active) + 1;
     });
     assert.equal(visible, n);
